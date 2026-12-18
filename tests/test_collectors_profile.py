@@ -433,3 +433,31 @@ async def test_profile_companies_reports_what_it_looked_at(state, monkeypatch):
     outcome = {}
     await profile_companies(state, rows, outcome=outcome)
     assert outcome == {"checked": 3, "stopped": ""}
+
+
+@pytest.mark.asyncio
+async def test_site_reading_reports_its_progress(state, monkeypatch):
+    rows = [{"id": await state.add_company(c), "name": c.name, "domain": c.domain}
+            for c in _three_sites()]
+    rows.append({"id": "no-site", "name": "No Site", "domain": ""})   # not counted
+    await _quiet_sites(monkeypatch)
+    seen = []
+    async with ProfileCollector(state, set()) as c:
+        c.on_progress = lambda done, total: seen.append((done, total))
+        await c.run(rows)
+    assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)]
+
+
+@pytest.mark.asyncio
+async def test_a_broken_progress_bar_never_stops_the_reading(state, monkeypatch):
+    rows = [{"id": await state.add_company(c), "name": c.name, "domain": c.domain}
+            for c in _three_sites()]
+    await _quiet_sites(monkeypatch)
+
+    def broken(done, total):
+        raise RuntimeError("the page went away")
+
+    async with ProfileCollector(state, set()) as c:
+        c.on_progress = broken
+        await c.run(rows)
+    assert c.checked == 3

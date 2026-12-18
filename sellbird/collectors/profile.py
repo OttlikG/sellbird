@@ -27,7 +27,7 @@ from sellbird.startups import funding_text
 from sellbird.collectors.ats import detect_board, matching_roles, read_board, role_keywords
 
 from sellbird.collectors.discover import (
-    name_from_domain, name_matches_domain, site_name_from_html,
+    name_from_domain, name_matches_domain, site_name_from_html, tell_progress,
 )
 
 logger = logging.getLogger("sellbird.collectors.profile")
@@ -944,6 +944,8 @@ class ProfileCollector:
         self.started: float | None = None
         self.checked = 0       # sites looked at by run(), reachable or not
         self.stopped = ""      # why run() ended early, if it did
+        # Called as on_progress(done, total) before each site and at the end.
+        self.on_progress = None
 
     def wants(self, code: str) -> bool:
         return code in self.confirmed
@@ -1452,10 +1454,12 @@ class ProfileCollector:
         """
         total = 0
         started = self.started if self.started is not None else time.time()
+        sites = sum(1 for c in companies if (c.get("domain") or "").strip())
         for company in companies:
             domain = (company.get("domain") or "").strip()
             if not domain:
                 continue
+            tell_progress(self.on_progress, self.checked, sites)
             # Read before each site, so Stop takes effect after the current one.
             if await profile_stop_requested(self.state, started):
                 self.stopped = "stopped"
@@ -1477,12 +1481,14 @@ class ProfileCollector:
                 total += await self.state.add_observations(obs, run_id=run_id)
                 logger.info(f"profile: {domain} → {len(obs)} observation(s)")
             await asyncio.sleep(random.uniform(0.4, 1.2))
+        tell_progress(self.on_progress, self.checked, sites)
         return total
 
 
 async def profile_companies(state, companies: list[dict], config=None,
                             started: float | None = None,
-                            outcome: dict | None = None) -> tuple[int, str]:
+                            outcome: dict | None = None,
+                            on_progress=None) -> tuple[int, str]:
     """Convenience entry point: opens a run, profiles, closes the run.
 
     ``config`` supplies the roles that count as hiring intent
@@ -1490,6 +1496,7 @@ async def profile_companies(state, companies: list[dict], config=None,
     still gives OPEN_ROLES, but no role is singled out. ``started`` is when
     the run began, for Stop (now, if not given). ``outcome``, if given, gets
     ``checked`` (sites looked at) and ``stopped`` (why it ended early, or "").
+    ``on_progress(done, total)`` is called before each site, for a progress bar.
     """
     from sellbird.signals import seed_signal_catalog
     await seed_signal_catalog(state)
@@ -1505,6 +1512,7 @@ async def profile_companies(state, companies: list[dict], config=None,
         keywords = role_keywords(getattr(config, "icp", None))
         async with ProfileCollector(state, confirmed, role_keywords=keywords) as collector:
             collector.started = started
+            collector.on_progress = on_progress
             n = await collector.run(companies, run_id=run_id)
         if outcome is not None:
             outcome.update(checked=collector.checked, stopped=collector.stopped)

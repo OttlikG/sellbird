@@ -1309,7 +1309,7 @@ async function loadDiscoverProviders() {
   stopBtn.textContent = _discoverStopping ? 'Stopping…' : 'Stop';
   renderProfileCard(data.unprofiled || 0, running, running && data.running_kind === 'profile');
   if (running && !_discoverPoll) {
-    _discoverPoll = setInterval(loadDiscoverProviders, 4000);
+    _discoverPoll = setInterval(loadDiscoverProviders, 2000);
   } else if (!running && _discoverPoll) {
     clearInterval(_discoverPoll);
     _discoverPoll = null;
@@ -1319,7 +1319,7 @@ async function loadDiscoverProviders() {
     btn.textContent = 'Estimate first';
     showToast(data.running_kind === 'profile' ? 'Finished reading websites.' : 'Discovery finished.', 'success');
   }
-  renderDiscoverResult(data.last_report, running);
+  renderDiscoverResult(data.last_report, running, data.progress);
 }
 
 function pickProvider(key) {
@@ -1430,19 +1430,39 @@ async function runProfile(btn) {
   const data = await api('/api/profile/run', {method: 'POST'});
   if (data && data.success) {
     showToast(data.pending ? 'Reading ' + Math.min(data.pending, 200) + ' websites.' : 'Every site is already read.', 'success');
-    if (data.pending && !_discoverPoll) _discoverPoll = setInterval(loadDiscoverProviders, 4000);
+    if (data.pending && !_discoverPoll) _discoverPoll = setInterval(loadDiscoverProviders, 2000);
   } else {
     showToast(failMsg(data, 'Could not start.'), 'error');
   }
   loadDiscoverProviders();
 }
 
-function renderDiscoverResult(report, running) {
+// Where a running run is: searching (one step per search), then reading the
+// sites it found (one step per site). The bar restarts for the second stage.
+function discoverProgressBar(progress) {
+  const p = progress || {};
+  const total = p.total || 0;
+  if (!total) return '';
+  const done = Math.min(p.done || 0, total);
+  const pct = Math.round(done * 100 / total);
+  const what = p.stage === 'read'
+    ? 'Reading websites: ' + done + ' of ' + total
+    : 'Searching: ' + done + ' of ' + total + ' search' + (total === 1 ? '' : 'es');
+  const next = p.stage === 'read' ? '' : ' &middot; then Sellbird reads the sites it found';
+  return '<div class="progress-wrap" style="margin-top:10px">' +
+    '<div class="progress-label"><span class="text">' + what + next + '</span>' +
+    '<span class="pct">' + pct + '%</span></div>' +
+    '<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + total +
+    '" aria-valuenow="' + done + '" aria-label="' + escHtml(what) + '">' +
+    '<div class="progress-fill green" style="width:' + pct + '%"></div></div></div>';
+}
+
+function renderDiscoverResult(report, running, progress) {
   const el = document.getElementById('discover-result');
   if (running) {
     el.innerHTML = '<div class="card"><h2>Running…</h2>' +
-      '<p class="muted" style="font-size:13px">Sellbird is working through the ' +
-      'queries. Results land under People, Companies, and the run log is on Today.</p></div>';
+      '<p class="muted" style="font-size:13px">Results land under People, Companies, ' +
+      'and the run log is on Today.</p>' + discoverProgressBar(progress) + '</div>';
     return;
   }
   if (!report) { el.innerHTML = ''; return; }

@@ -95,3 +95,19 @@ def test_stop_on_a_search_pauses_it_and_its_reading(client, monkeypatch):
     assert client.post("/api/discover/stop").json()["success"]
     assert asyncio.run(state.get_setting("discovery_paused"))
     assert asyncio.run(state.get_setting(PROFILE_STOP))
+
+
+def test_the_discover_tab_gets_the_progress_of_a_run(client, monkeypatch):
+    import sellbird.dashboard as dash
+
+    asyncio.run(StateManager(str(client.db_path)).init_db())
+    assert client.get("/api/discover/providers").json()["progress"] == {}
+
+    class Running:
+        def done(self):
+            return False
+
+    monkeypatch.setattr(dash, "_discovery_task", Running())
+    dash._set_discovery_progress("read", 12, 85)
+    data = client.get("/api/discover/providers").json()
+    assert data["progress"] == {"stage": "read", "done": 12, "total": 85}

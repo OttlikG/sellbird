@@ -63,6 +63,7 @@ async def run_profile_stage(
     stale_days: int = PROFILE_STALE_DAYS,
     config=None,
     started: float | None = None,
+    on_progress=None,
 ) -> tuple[int, int, str]:
     """Profile whatever currently needs it.
 
@@ -72,6 +73,7 @@ async def run_profile_stage(
     Claude budget. ``config`` says which open roles count as hiring intent
     (``icp.hiring_signals``, else ``icp.titles``). ``started`` is when the run
     began, for Stop: a Stop pressed after it ends the reading early.
+    ``on_progress(done, total)`` is called before each site.
     """
     from sellbird.collectors.profile import profile_companies
 
@@ -83,8 +85,16 @@ async def run_profile_stage(
     logger.info("profile: %d companies need a look", len(pending))
     outcome: dict = {}
     observations, run_id = await profile_companies(state, pending, config=config,
-                                                   started=started, outcome=outcome)
+                                                   started=started, outcome=outcome,
+                                                   on_progress=on_progress)
     return outcome.get("checked", len(pending)), observations, run_id
+
+
+def _stage(progress, stage: str):
+    """progress(stage, done, total) as a (done, total) callback for one stage."""
+    if progress is None:
+        return None
+    return lambda done, total: progress(stage, done, total)
 
 
 async def run_prospecting(
@@ -97,8 +107,12 @@ async def run_prospecting(
     profile_limit: int = 200,
     dry_run: bool = False,
     name: str = "",
+    progress=None,
 ) -> PipelineReport:
     """Discover businesses, then read what their websites say about them.
+
+    ``progress``, if given, is called as ``progress(stage, done, total)``,
+    stage being "search" and then "read", for a progress bar.
 
     The two stages are deliberately not coupled through a list: profiling
     queries the database for what needs attention, so it also sweeps up
@@ -114,6 +128,7 @@ async def run_prospecting(
     discovery = await run_discovery(
         state, config, provider or DEFAULT_PROVIDER, queries,
         max_spend=max_spend, dry_run=dry_run, name=name,
+        progress=_stage(progress, "search"),
     )
     report.discover = discovery.as_dict()
     report.errors.extend(discovery.errors)
@@ -129,7 +144,8 @@ async def run_prospecting(
     # have been interrupted, and observations go stale on a schedule.
     try:
         companies, observations, run_id = await run_profile_stage(
-            state, limit=profile_limit, config=config, started=started)
+            state, limit=profile_limit, config=config, started=started,
+            on_progress=_stage(progress, "read"))
         report.profiled_companies = companies
         report.profile_observations = observations
         report.profile_run_id = run_id

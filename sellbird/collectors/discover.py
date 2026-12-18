@@ -182,6 +182,17 @@ def is_job_site(domain: str, title: str = "", url: str = "") -> bool:
     return bool(title) and any(p.search(title) for p in JOB_SITE_TITLE_PATTERNS)
 
 
+def tell_progress(progress, done: int, total: int) -> None:
+    """Hand a run's progress to whoever is showing it. A progress bar is never
+    a reason for a run to fail, so a callback that raises is only logged."""
+    if progress is None:
+        return
+    try:
+        progress(done, total)
+    except Exception as e:
+        logger.debug(f"progress callback failed: {e}")
+
+
 def normalize_domain(url_or_domain: str) -> str:
     """A bare, lowercase, www-less hostname — the entity-resolution key.
 
@@ -1886,11 +1897,14 @@ async def run_discovery(
     max_spend: float = 1.0,
     dry_run: bool = False,
     name: str = "",
+    progress=None,
 ) -> DiscoveryReport:
     """Discover businesses and record what was learned about them.
 
     ``name`` is what you call this search; the Companies place lists each
-    search's companies under it (see ``search_params``).
+    search's companies under it (see ``search_params``). ``progress``, if
+    given, is called as ``progress(done, total)`` before each search and once
+    at the end, for a progress bar.
 
     ``dry_run`` estimates and returns without calling anything. Run it first,
     every time: the first small trial is what exposes the data-quality
@@ -1961,6 +1975,7 @@ async def run_discovery(
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
             for i, query in enumerate(queries):
+                tell_progress(progress, i, len(queries))
                 # The kill switch is read between batches, not once at the
                 # top: a long run has to be stoppable while it is running.
                 if await state.get_setting("discovery_paused"):
@@ -2093,6 +2108,7 @@ async def run_discovery(
 
         if members:
             await state.add_run_companies(report.run_id, members)
+        tell_progress(progress, report.queries_ran, len(queries))
         await state.finish_run(report.run_id, status="completed",
                                records=report.new_companies + report.known_companies,
                                cost_usd=report.actual_cost)

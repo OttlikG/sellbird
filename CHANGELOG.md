@@ -9,6 +9,11 @@ minor versions can still change behaviour.
 
 ### Added
 
+- **A progress bar while a search runs.** Find businesses showed only
+  "Running…" until the run was over. It now shows how many of the searches
+  have run, and then how many of the sites it found have been read, with the
+  share done, updated every two seconds. A "Read websites" run shows the same.
+
 - **Site reading can be stopped.** A "Read websites" run had no Stop: the
   card showed "Busy…" until up to 200 sites were read. Its button is now Stop,
   as is the Discover tab's, and the run stops after the site it is reading;

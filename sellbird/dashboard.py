@@ -3792,6 +3792,14 @@ async def get_activity():
 _discovery_task: asyncio.Task | None = None
 _discovery_report: dict | None = None
 _discovery_kind = "discover"   # or "profile": a run that only reads sites
+# Where the running run is, for the progress bar: {"stage": "search" or
+# "read", "done": n, "total": m}. Empty until the run reports.
+_discovery_progress: dict = {}
+
+
+def _set_discovery_progress(stage: str, done: int, total: int) -> None:
+    global _discovery_progress
+    _discovery_progress = {"stage": stage, "done": int(done), "total": int(total)}
 
 
 def _discovery_queries(body: dict, config):
@@ -3826,6 +3834,8 @@ async def get_discovery_providers():
             "paused": await state.get_setting("discovery_paused"),
             "running": bool(_discovery_task and not _discovery_task.done()),
             "running_kind": _discovery_kind,
+            "progress": (_discovery_progress
+                         if _discovery_task and not _discovery_task.done() else {}),
             "unprofiled": await state.count_companies_needing_profile(),
             "last_report": _discovery_report,
         }
@@ -3900,6 +3910,7 @@ async def start_discovery(request: Request):
 
         global _discovery_kind
         _discovery_kind = "discover"
+        _set_discovery_progress("search", 0, len(queries))
 
         async def _go():
             global _discovery_report
@@ -3911,7 +3922,8 @@ async def start_discovery(request: Request):
                 started = time.time()
                 result = await run_prospecting(state, config, provider, queries,
                                                max_spend=max_spend,
-                                               name=str(body.get("name") or ""))
+                                               name=str(body.get("name") or ""),
+                                               progress=_set_discovery_progress)
                 _discovery_report = {
                     **(result.discover or {}),
                     "profiled_companies": result.profiled_companies,
@@ -3964,7 +3976,9 @@ async def start_profile():
 
                 started = time.time()
                 companies, observations, _ = await run_profile_stage(
-                    state, limit=200, config=config, started=started)
+                    state, limit=200, config=config, started=started,
+                    on_progress=lambda done, total: _set_discovery_progress(
+                        "read", done, total))
                 _discovery_report = {
                     "profiled_companies": companies,
                     "profile_observations": observations,
@@ -3977,6 +3991,7 @@ async def start_profile():
 
         global _discovery_kind
         _discovery_kind = "profile"
+        _set_discovery_progress("read", 0, min(pending, 200))
         _discovery_report = None
         _discovery_task = asyncio.create_task(_go())
         return {"success": True, "pending": pending}

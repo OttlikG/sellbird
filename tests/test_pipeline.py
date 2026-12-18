@@ -313,3 +313,14 @@ async def test_a_stop_pressed_during_the_search_also_stops_the_reading(
     monkeypatch.setattr("sellbird.collectors.profile.profile_companies", fake_profile)
     await P.run_prospecting(state, config, "fake", [D.DiscoveryQuery(term="roofer")])
     assert seen["stop_counts"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_run_reports_its_progress_search_by_search(state, config, chain):
+    chain([D.Business(name="Alpha", domain="alpha.example", provider="fake")])
+    seen = []
+    await P.run_prospecting(
+        state, config, "fake",
+        [D.DiscoveryQuery(term="software"), D.DiscoveryQuery(term="SaaS")],
+        progress=lambda stage, done, total: seen.append((stage, done, total)))
+    assert seen == [("search", 0, 2), ("search", 1, 2), ("search", 2, 2)]
