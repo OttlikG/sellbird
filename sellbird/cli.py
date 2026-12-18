@@ -678,8 +678,10 @@ def cmd_discover(args):
         if problem:
             print(f"\n  {problem}\n")
             sys.exit(2)
-        queries = build_queries(config, cities=cities,
-                                depth=args.depth, limit=args.limit, preset=preset)
+        industries = [i.strip() for i in (getattr(args, "industries", "") or "").split(";")
+                      if i.strip()] or None
+        queries = build_queries(config, cities=cities, depth=args.depth, limit=args.limit,
+                                preset=preset, industries=industries)
 
         report = await run_discovery(state, config, args.provider, queries,
                                      max_spend=args.max_spend, dry_run=True)
@@ -1443,18 +1445,25 @@ def main():
     sub.add_argument("--city", default="",
                      help='Semicolon-separated cities, e.g. "Denver, CO;Dallas, TX" '
                           '(default: icp.geography)')
+    sub.add_argument("--industries", default="",
+                     help='Semicolon-separated industries for this run only, e.g. '
+                          '"fintech;bank;logisztika" (default: icp.industries)')
     sub.add_argument("--depth", type=int, default=30,
                      help="SERP depth (default: 30 — depth 100 costs 10x since Sept 2025)")
     sub.add_argument("--limit", type=int, default=100,
                      help="Max records per query (default: 100)")
     sub.add_argument("--max-spend", type=float, default=1.0,
                      help="Hard cap in dollars (default: 1.00)")
-    sub.add_argument("--preset", default="", choices=["", "yc", "hiring", "accelerator", "funding"],
+    sub.add_argument("--preset", default="",
+                     choices=["", "yc", "hiring", "hiring_hu", "accelerator", "funding"],
                      help="A built-in search instead of your ICP's industries "
                           "(each needs a search provider like tinyfish, serper or dataforseo_serp). "
                           "yc: startups whose own site says they're YC-backed; "
                           "hiring: companies whose own careers pages list one of "
                           "your hiring_signals roles (else ICP titles); "
+                          "hiring_hu: the same on Google Hungary, in Hungarian "
+                          "(karrier pages, project and contract wording; job boards "
+                          "and recruiters left out); "
                           "accelerator: ones backed by Techstars, Antler, EF, SPC, 500 Global, "
                           "Neo, AI Grant, a16z speedrun or Plug and Play; "
                           "funding: companies announcing a raise on their own site in the last 18 months")

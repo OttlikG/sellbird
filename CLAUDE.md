@@ -252,6 +252,7 @@ sellbird discover                                    # free OpenStreetMap source
 sellbird discover --provider dataforseo_listings --max-spend 2.00
 sellbird discover --preset yc --provider serper   # startups that say they're YC-backed
 sellbird discover --preset hiring --provider serper   # companies whose careers pages list your roles
+sellbird discover --preset hiring_hu --provider serper --industries "fintech;bank"   # the same in Hungary, in Hungarian
 sellbird discover --preset accelerator --provider serper   # ...Techstars, Antler, EF and others
 sellbird discover --preset funding --provider serper       # companies announcing a raise
 ```

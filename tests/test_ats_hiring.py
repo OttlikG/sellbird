@@ -660,3 +660,78 @@ def test_the_hiring_preset_excludes_other_ats_hosts():
     [q] = build_queries(_config(hiring=("SDR",)), preset="hiring")
     for site in ("smartrecruiters.com", "jobvite.com", "icims.com", "bamboohr.com", "myworkdayjobs.com"):
         assert f"-site:{site}" in q.term
+
+
+# ── discovery: the Hungarian "hiring_hu" preset ──
+
+def test_the_hungarian_hiring_preset_searches_google_hungary_in_hungarian():
+    cfg = _config(industries=("fintech", "e-kereskedelem"), hiring=("fejlesztő", "szoftverfejlesztő"))
+    queries = build_queries(cfg, preset="hiring_hu")
+    assert len(queries) == 2 * 2 * 2            # roles x industries x (careers, project) searches
+    assert all(q.country == "HU" and q.language == "hu" and q.location == "" for q in queries)
+    assert sum("karrier" in q.term for q in queries) == len(queries)
+    assert sum("projekt OR szerződéses" in q.term for q in queries) == len(queries) // 2
+    for q in queries:
+        # Recruiters and job boards name "Partnerünk", never the company.
+        for site in ("bluebird.hu", "hays.hu", "profession.hu", "cvonline.hu", "linkedin.com"):
+            assert f"-site:{site}" in q.term
+        assert len(q.term.split()) <= 32         # Google reads only the first 32 words
+    assert preset_problem("hiring_hu", "dataforseo_serp", config=cfg) is None
+    assert preset_problem("hiring_hu", "osm", config=cfg)
+
+
+def test_other_searches_stay_on_google_us_in_english():
+    for preset in ("", "hiring", "yc"):
+        assert all(q.country == "" and q.language == ""
+                   for q in build_queries(_config(), preset=preset))
+
+
+def test_industries_can_be_given_for_one_run():
+    cfg = _config(industries=("dentist",), hiring=("fejlesztő",))
+    terms = [q.term for q in build_queries(cfg, preset="hiring_hu", industries=["bank", " ", "logisztika"])]
+    assert len(terms) == 4 and not any("dentist" in t for t in terms)
+    assert sum(" bank " in t for t in terms) == 2 and sum(" logisztika " in t for t in terms) == 2
+    assert cfg.icp.industries == ["dentist"]     # the ICP itself is untouched
+    assert build_queries(cfg, preset="hiring_hu", industries=[])[0].term.count("dentist") == 1
+
+
+def test_a_hungarian_search_asks_each_provider_for_google_hungary():
+    from sellbird.collectors.discover import DataForSEOMaps, DataForSEOSerp, Serper, _dfs_location
+    q = build_queries(_config(hiring=("fejlesztő",)), preset="hiring_hu")[0]
+    assert _dfs_location(q, "") == {"location_code": 2348}
+    assert _dfs_location(DiscoveryQuery(term="x"), "") == {"location_code": 2840}
+
+    sent = []
+
+    async def capture(self, client, env, endpoint, task):
+        sent.append(task)
+        return []
+    import asyncio
+    for provider in (DataForSEOSerp(), DataForSEOMaps()):
+        provider._post = capture.__get__(provider)
+        asyncio.run(provider.fetch(None, {}, q))
+    assert [t["language_code"] for t in sent] == ["hu", "hu"]
+    assert all(t["location_code"] == 2348 for t in sent)
+
+    class Client:
+        async def post(self, url, headers=None, json=None):
+            sent.append(json)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {})
+    asyncio.run(Serper().fetch(Client(), {"serper_api_key": "k"}, q))
+    assert sent[-1]["gl"] == "hu" and sent[-1]["hl"] == "hu"
+    asyncio.run(Serper().fetch(Client(), {"serper_api_key": "k"}, DiscoveryQuery(term="x")))
+    assert "gl" not in sent[-1] and "hl" not in sent[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_karrier_subdomain_hit_is_recorded_as_the_company(state, monkeypatch):
+    from sellbird.collectors import discover as D
+    monkeypatch.setitem(D.PROVIDERS, "fake", _OneHit("karrier.pelda.hu"))
+    monkeypatch.setattr("sellbird.config.load_env", lambda: SimpleNamespace(model_dump=lambda: {}),
+                        raising=False)
+    await seed_signal_catalog(state)
+    await state.set_signal_status("FOUND_IN_SERP", "confirmed")
+    cfg = _config(hiring=("fejlesztő",))
+    report = await run_discovery(state, cfg, "fake", build_queries(cfg, preset="hiring_hu")[:1])
+    assert report.new_companies == 1, report.errors
+    assert await state.get_company_by_domain("pelda.hu") is not None

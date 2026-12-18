@@ -389,6 +389,10 @@ class DiscoveryQuery:
     depth: int = 30                  # SERP depth; ignored by listings providers
     limit: int = 100                 # max records to take from one query
     preset: str = ""                 # PRESETS key that built it, if any
+    # Which Google to ask when there is no place: "HU" searches Google
+    # Hungary. Empty is the United States. Search providers only.
+    country: str = ""
+    language: str = ""               # results' language, "hu"; empty is English
 
     def keyword(self) -> str:
         return f"{self.term} {self.location}".strip()
@@ -417,8 +421,11 @@ US_STATES = {
 _US_STATE_NAMES = {v.lower(): v for v in US_STATES.values()}
 
 # DataForSEO requires a location on every SERP task. A search with no place
-# at all (the non-local YC preset) is a United States search.
+# at all (the non-local YC preset) is a United States search, unless the query
+# names a country.
 DEFAULT_LOCATION_CODE = 2840
+# DataForSEO's (Google's) location code for a whole country.
+DFS_COUNTRY_CODES = {"US": 2840, "HU": 2348}
 
 
 def dataforseo_location_name(place: str) -> str:
@@ -445,7 +452,7 @@ def _dfs_location(query: "DiscoveryQuery", point_suffix: str) -> dict:
             return {"location_coordinate": f"{lat.strip()},{lng.strip()},{point_suffix}"}
     if query.location:
         return {"location_name": dataforseo_location_name(query.location)}
-    return {"location_code": DEFAULT_LOCATION_CODE}
+    return {"location_code": DFS_COUNTRY_CODES.get(query.country, DEFAULT_LOCATION_CODE)}
 
 
 # ── Provider adapters ─────────────────────────────────────────────────
@@ -672,7 +679,7 @@ class DataForSEOSerp(DiscoveryProvider):
     async def fetch(self, client, env, query):
         keyword = query.keyword()
         items = await self._post(client, env, "serp/google/organic/live/advanced", {
-            "keyword": keyword, "language_code": "en", "depth": query.depth,
+            "keyword": keyword, "language_code": query.language or "en", "depth": query.depth,
             "device": "desktop", **_dfs_location(query, self.POINT_RADIUS)})
 
         # One Business per identity: a company in the pack AND at organic 14
@@ -752,7 +759,7 @@ class DataForSEOMaps(DataForSEOSerp):
     async def fetch(self, client, env, query):
         keyword = query.keyword()
         items = await self._post(client, env, "serp/google/maps/live/advanced", {
-            "keyword": keyword, "language_code": "en", "depth": query.depth,
+            "keyword": keyword, "language_code": query.language or "en", "depth": query.depth,
             **_dfs_location(query, self.ZOOM)})
         out = []
         for item in items:
@@ -834,7 +841,9 @@ class Serper(DiscoveryProvider):
                      "Content-Type": "application/json"},
             # Free accounts reject num > 10 (HTTP 400 "Query pattern not
             # allowed for free accounts"), verified 2026-10-26.
-            json={"q": query.keyword(), "num": max(1, min(query.depth, 10))},
+            json={"q": query.keyword(), "num": max(1, min(query.depth, 10)),
+                  **({"gl": query.country.lower()} if query.country else {}),
+                  **({"hl": query.language} if query.language else {})},
         )
         r.raise_for_status()
         data = r.json()
@@ -1576,8 +1585,19 @@ class DiscoveryReport:
         }
 
 
+# Hungarian job boards and recruiters: a hit there names the board or the
+# agency, never the company that is hiring. Google reads only the first 32
+# words of a search, so this stays short.
+_HU_JOB_SITES = (
+    "-site:profession.hu -site:cvonline.hu -site:jobline.hu -site:imunka.hu "
+    "-site:workania.hu -site:nofluffjobs.com -site:bluebird.hu -site:hays.hu "
+    "-site:randstad.hu -site:adecco.hu -site:grafton.hu -site:trenkwalder.com "
+    "-site:linkedin.com -site:indeed.com -site:glassdoor.com")
+
 # Built-in searches beyond "your ICP". Each says how to turn an industry into
-# a search, and which kind of provider can run it.
+# a search, and which kind of provider can run it. "careers_hits": a hit is a
+# careers page (careers.acme.com is acme.com). "country" / "language": which
+# Google to ask (DiscoveryQuery.country).
 PRESETS = {
     # Startups that say on their own site they're YC-backed. Never
     # ycombinator.com itself, whose terms forbid scraping and harvesting
@@ -1605,6 +1625,25 @@ PRESETS = {
                  "-site:myworkdayjobs.com -site:ats.rippling.com -site:linkedin.com "
                  "-site:indeed.com -site:glassdoor.com -site:ziprecruiter.com"),
         "local": False,
+        "careers_hits": True,
+    },
+    # The same, for Hungarian companies: their own "karrier" pages, searched
+    # on Google Hungary in Hungarian. Recruiters (Bluebird, Hays, Randstad...)
+    # hide the client behind "Partnerünk" / "Our client", so their ads and the
+    # job boards are left out; a company that needs people for a project
+    # shows it on its own site. The second search asks for project or
+    # contract wording. Write hiring_signals in Hungarian ("fejlesztő").
+    "hiring_hu": {
+        "label": "Hungarian companies hiring for your roles",
+        "kinds": ("serp",),
+        "terms": (
+            '"{role}" (karrier OR "munkatársat keresünk") {industry} ' + _HU_JOB_SITES,
+            '"{role}" {industry} (projekt OR szerződéses OR B2B) karrier ' + _HU_JOB_SITES,
+        ),
+        "local": False,
+        "careers_hits": True,
+        "country": "HU",
+        "language": "hu",
     },
     # Startups that say on their own site an accelerator backed them. Two
     # searches per industry, because Google reads only the first 32 words.
@@ -1642,8 +1681,8 @@ def preset_templates(spec: dict) -> tuple[str, ...]:
     """A preset's search templates: one ``term``, or several ``terms``."""
     return tuple(spec.get("terms") or (spec["term"],))
 
-# A hit on careers.acme.com is acme.com's careers page.
-_CAREERS_HOST = re.compile(r"^(careers|jobs|join|work|apply|hiring)\.", re.I)
+# A hit on careers.acme.com (or karrier.acme.hu) is acme.com's careers page.
+_CAREERS_HOST = re.compile(r"^(careers|jobs|join|work|apply|hiring|karrier)\.", re.I)
 _SECOND_LEVEL_SUFFIX = {"co", "com", "org", "net", "ac", "gov", "edu", "ltd", "plc", "or", "ne", "go"}
 
 
@@ -1680,16 +1719,19 @@ def preset_problem(preset: str, provider_key: str, config=None) -> str | None:
 
 
 def build_queries(config, cities: list[str] | None = None,
-                  depth: int = 30, limit: int = 100, preset: str = "") -> list[DiscoveryQuery]:
+                  depth: int = 30, limit: int = 100, preset: str = "",
+                  industries: list[str] | None = None) -> list[DiscoveryQuery]:
     """Turn the configured ICP into a concrete query list.
 
     One query per (industry or keyword variant x city). Coordinates come from
     ``icp.geo_coordinates`` when present, because listings providers need a
     radius, not a place name. A ``preset`` (PRESETS) rewrites each industry
-    into its search; a non-local one only uses cities you pass.
+    into its search; a non-local one only uses cities you pass. ``industries``
+    replaces ``icp.industries`` for this run only.
     """
     icp = config.icp
-    terms = list(icp.industries) or [config.product.name]
+    industries = [i.strip() for i in industries or [] if i and i.strip()]
+    terms = industries or list(icp.industries) or [config.product.name]
     spec = PRESETS.get(preset) if preset else None
     if spec:
         templates = preset_templates(spec)
@@ -1711,7 +1753,9 @@ def build_queries(config, cities: list[str] | None = None,
 
     return [
         DiscoveryQuery(term=term, location=place, depth=depth, limit=limit,
-                       coordinate=coords.get(place, ""), preset=preset if spec else "")
+                       coordinate=coords.get(place, ""), preset=preset if spec else "",
+                       country=(spec or {}).get("country", ""),
+                       language=(spec or {}).get("language", ""))
         for term in terms
         for place in places
     ]
@@ -1837,7 +1881,8 @@ async def run_discovery(
                 report.found += len(found)
                 batch = []
                 for biz in found:
-                    if query.preset == "hiring" and biz.domain and not is_junk(biz.domain):
+                    if (PRESETS.get(query.preset, {}).get("careers_hits")
+                            and biz.domain and not is_junk(biz.domain)):
                         # Judged on the host as found first: jobs.lever.co
                         # stripped would be lever.co, a vendor, not junk.
                         biz.domain = company_host(biz.domain)

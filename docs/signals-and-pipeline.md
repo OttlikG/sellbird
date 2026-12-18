@@ -114,6 +114,15 @@ are left out of the search, since a board page names a board, not a website
 to profile. Confirm `HIRING_ROLE` and profiling reads the board their site links
 to and records the role; the search hit alone records nothing.
 
+**Hiring in Hungary?** `--preset hiring_hu` (*Hungarian companies hiring for
+your roles*) runs the same search on Google Hungary, in Hungarian: companies'
+own *karrier* pages, plus a second search for project or contract wording
+(*projekt*, *szerződéses*, *B2B*). Hungarian job boards and recruiters (Bluebird,
+Hays, Randstad and others) are left out: their ads name "Partnerünk" or "our
+client", never the company. Write `icp.hiring_signals` in Hungarian
+(*fejlesztő*, *szoftverfejlesztő*). `--industries "fintech;bank;logisztika"`
+searches other industries for that run without touching `icp.industries`.
+
 Cities geocode themselves (cached forever, one lookup each). Directories, aggregators and institutions are filtered by pattern, not a blocklist — `en.wikipedia.org` and `biz.yelp.com` never make it in.
 
 > **Depth 20–30, not 100.** Google removed 100-results-per-page in September 2025, so depth 100 is now billed as ten pages nearly everywhere. Below rank 30 it is mostly directories anyway.
