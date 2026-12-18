@@ -153,6 +153,12 @@ _HU_ROLE = re.compile(r"(programozo|mernok|rendszergazda|tesztelo|uzemelteto"
                       r"|ertekesito|munkatars|asszisztens|gyakornok|technikus"
                       r"|(?:(?<!aram)(?<!keszseg)(?<!kepesseg)fejleszto|szerelo)"
                       r"(?!\s+(?:kesztyu|jatek|eszkoz|szerszam|keszlet|szett|ruha|cipo)))\b", re.I)
+# A sitemap index (WordPress, Yoast, Rank Math) lists other sitemaps, not
+# pages; the pages are in those. Past this many, the count is left unknown.
+MAX_CHILD_SITEMAPS = 10
+_SITEMAP_INDEX = re.compile(r"<(?:\w+:)?sitemapindex[\s>]", re.I)
+_SITEMAP_LOC = re.compile(r"<loc>\s*([^<]+?)\s*</loc>")
+_SITEMAP_DATE = re.compile(r"<lastmod>\s*(\d{4}-\d{2}-\d{2})")
 # Roles recorded per company from a board. The first few say it; twenty rows
 # of "Account Executive, <city>" don't say more.
 MAX_BOARD_ROLES = 5
@@ -1027,6 +1033,37 @@ class ProfileCollector:
                     break
             for r in roles:
                 add("HIRING_ROLE", text=r, url=curl)
+
+    async def _sitemap(self, site: str) -> tuple[int | None, list[str]]:
+        """(pages listed, lastmod dates) from the site's sitemap.xml.
+
+        A sitemap index lists other sitemaps: their pages are counted
+        instead. When that can't be done for all of them (one won't load, it
+        sits on another site, or there are too many), the count is None, so a
+        big site is never written up as a four-page one.
+        """
+        sm = await self._get(f"{site}/sitemap.xml")
+        if not sm:
+            return None, []
+        locs = _SITEMAP_LOC.findall(sm)
+        dates = _SITEMAP_DATE.findall(sm)
+        if not _SITEMAP_INDEX.search(sm):
+            return len(locs) or None, dates
+        if not locs or len(locs) > MAX_CHILD_SITEMAPS:
+            return None, dates
+        host = urlparse(site).netloc.lower().removeprefix("www.")
+        pages = 0
+        for loc in locs:
+            url = html_unescape(loc)
+            if urlparse(url).netloc.lower().removeprefix("www.") != host:
+                return None, dates
+            child = await self._get(url)
+            if not child or _SITEMAP_INDEX.search(child):
+                return None, dates
+            pages += len(_SITEMAP_LOC.findall(child))
+            dates += _SITEMAP_DATE.findall(child)
+        return pages or None, dates
+
     async def _search_hit(self, company_id: str, code: str) -> bool:
         """Is the latest reading a preset search's hit? (see state.search_hit)"""
         if getattr(self, "state", None) is None:
@@ -1306,22 +1343,18 @@ class ProfileCollector:
 
         # sitemap.xml → size + content freshness
         if self.wants("SITE_PAGE_COUNT") or self.wants("BLOG_STALE"):
-            sm = await self._get(f"{site}/sitemap.xml")
-            if sm:
-                locs = re.findall(r"<loc>\s*([^<]+)\s*</loc>", sm)
-                if self.wants("SITE_PAGE_COUNT") and locs:
-                    add("SITE_PAGE_COUNT", num=len(locs), url=f"{site}/sitemap.xml")
-                if self.wants("BLOG_STALE"):
-                    dates = re.findall(r"<lastmod>\s*(\d{4}-\d{2}-\d{2})", sm)
-                    if dates:
-                        newest = max(dates)
-                        try:
-                            age = (datetime.now(timezone.utc).date()
-                                   - datetime.strptime(newest, "%Y-%m-%d").date()).days
-                            add("BLOG_STALE", num=age, text=f"newest content {newest}",
-                                url=f"{site}/sitemap.xml")
-                        except ValueError:
-                            pass
+            pages, dates = await self._sitemap(site)
+            if self.wants("SITE_PAGE_COUNT") and pages:
+                add("SITE_PAGE_COUNT", num=pages, url=f"{site}/sitemap.xml")
+            if self.wants("BLOG_STALE") and dates:
+                newest = max(dates)
+                try:
+                    age = (datetime.now(timezone.utc).date()
+                           - datetime.strptime(newest, "%Y-%m-%d").date()).days
+                    add("BLOG_STALE", num=age, text=f"newest content {newest}",
+                        url=f"{site}/sitemap.xml")
+                except ValueError:
+                    pass
 
         # contact form — reaches the business without needing an email at all
         if self.wants("CONTACT_FORM_URL"):
