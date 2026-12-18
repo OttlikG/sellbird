@@ -8,6 +8,21 @@ from pydantic import BaseModel, Field, field_validator
 # Source tag for a prospect that is a company's general inbox, not a person.
 COMPANY_INBOX_SOURCE = "company_inbox"
 
+# General mailboxes a company publishes for anyone to write to, most likely
+# read by the owner first. An allowlist, not a blocklist: jane.doe@ (or a
+# lone jane@) belongs to a person. Includes the Hungarian ones (iroda =
+# office, titkarsag = secretariat, kapcsolat = contact, rendelo = practice).
+GENERAL_INBOX_LOCALS = ("owner", "office", "iroda", "info", "titkarsag", "contact",
+                        "contactus", "kapcsolat", "hello", "team", "service", "sales",
+                        "ertekesites", "estimates", "quotes", "inquiries", "enquiries",
+                        "admin", "recepcio", "rendelo", "ugyfelszolgalat", "support")
+
+
+def is_general_address(email: str) -> bool:
+    """Is this a company's general mailbox (info@, office@), not a person's?"""
+    local, at, domain = (email or "").strip().lower().partition("@")
+    return bool(at and domain) and local in GENERAL_INBOX_LOCALS
+
 
 def _utcnow() -> datetime:
     """Naive UTC now (consistent with DB storage; avoids deprecated utcnow)."""

@@ -2538,6 +2538,7 @@ async def get_limits():
         "per_inbox_daily_cap": email.per_inbox_daily_cap,
         "max_bounce_rate": email.max_bounce_rate,
         "send_to_risky": bool(email.send_to_risky),
+        "company_inboxes_only": bool(email.company_inboxes_only),
         "follow_ups": bool(email.follow_ups),
         "sequence_length": config.writer.sequence_length,
         "quiet_hours": {"start": usage.quiet_hours.start, "end": usage.quiet_hours.end,

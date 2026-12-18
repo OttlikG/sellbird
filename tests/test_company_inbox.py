@@ -3,12 +3,16 @@
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 
 import sellbird.agents.scout as scout_mod
+import sellbird.agents.sender as sender_mod
 import sellbird.integrations.email_finder as ef
 from sellbird.agents.scout import Scout
 from sellbird.agents.sender import Sender
-from sellbird.models.prospect import COMPANY_INBOX_SOURCE, Prospect
+from sellbird.models.prospect import COMPANY_INBOX_SOURCE, Prospect, is_general_address
+from sellbird.state import StateManager
+from tests.test_outbox_native import Cfg, FakeProvider, make_sender, seed_campaign
 
 
 def inbox(**kw):
@@ -301,3 +305,147 @@ async def test_inbox_sequence_with_company_only_is_kept():
     out = await sequence_writer(steps)._write_sequence([inbox(industry="Roofing")])
     # Sellbird signs it with the persona's first name.
     assert [s.body for s in out] == ["Hi there, who answers at {{company}}?\n\nS"]
+
+
+# ── channels.email.company_inboxes_only ──
+
+def only_config(on=True):
+    return SimpleNamespace(channels=SimpleNamespace(
+        email=SimpleNamespace(company_inboxes_only=on),
+        linkedin=SimpleNamespace(enabled=True)))
+
+
+def test_company_inboxes_only_is_off_by_default():
+    from sellbird.config import EmailChannelConfig, company_inboxes_only
+    assert EmailChannelConfig().company_inboxes_only is False
+    assert company_inboxes_only(only_config()) is True
+    assert company_inboxes_only(SimpleNamespace()) is False
+
+
+@pytest.mark.parametrize("email, general", [
+    ("info@acme.com", True), ("Iroda@Acme.com", True), ("titkarsag@acme.com", True),
+    ("jane.doe@acme.com", False), ("jane@acme.com", False), ("info.jane@acme.com", False),
+    ("info", False), ("", False), (None, False),
+])
+def test_general_addresses(email, general):
+    assert is_general_address(email) is general
+
+
+@pytest.mark.asyncio
+async def test_scout_never_looks_for_people():
+    scout = fallback_scout(team=OWNER)
+    scout.config = only_config()
+
+    async def never(*args):
+        raise AssertionError("looked up a named person")
+
+    scout._scrape_team_page = scout._resolve_email = never
+    contacts = await scout._contacts_from_company("c1", "acme.com", "Acme", "Roofing")
+    assert [p.is_company_inbox for p in contacts] == [True]
+    # A revisit doesn't add the company twice.
+    covered = fallback_scout(team=OWNER, existing=[inbox()])
+    covered.config = only_config()
+    assert await covered._contacts_from_company("c1", "acme.com", "Acme", "Roofing") == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.asyncio
+async def test_strategies_that_only_find_people_are_skipped(on):
+    scout = Scout.__new__(Scout)
+    scout.config = only_config(on)
+    scout.env = SimpleNamespace(linkedin_email="me@example.com")
+    scout.brain = SimpleNamespace(load_skills_for_agent=lambda name: "")
+    ran = []
+
+    def strategy(name):
+        async def run():
+            ran.append(name)
+            return 0
+        return run
+
+    people = ["hunter", "linkedin", "profile_search"]
+    for name in people + ["known_companies", "hiring_boards", "company_discovery"]:
+        setattr(scout, f"_prospect_via_{name}", strategy(name))
+
+    async def log_action(**kw):
+        pass
+
+    scout.state = SimpleNamespace(log_action=log_action)
+    await scout.run()
+    assert {"known_companies", "hiring_boards", "company_discovery"} <= set(ran)
+    assert set(people) <= set(ran) if not on else not set(people) & set(ran)
+
+
+@pytest.mark.asyncio
+async def test_a_hungarian_contact_page_is_read():
+    pages = {"https://acme.com": "<p>Üdvözöljük</p>",
+             "https://acme.com/kapcsolat": "jane.doe@acme.com, iroda@acme.com"}
+    assert await make_scout(pages)._find_inbox_address("acme.com") == "iroda@acme.com"
+
+
+@pytest_asyncio.fixture
+async def db(tmp_path):
+    state = StateManager(str(tmp_path / "t.db"))
+    await state.init_db()
+    return state
+
+
+async def add(state, **kw):
+    return await state.get_prospect(await state.add_prospect(
+        Prospect(**{**dict(email_status="verified", company="Acme", title="Owner"), **kw})))
+
+
+@pytest.mark.asyncio
+async def test_the_send_gate_cancels_cold_email_to_a_person(db, monkeypatch):
+    async def no_sync(config, state):
+        pass
+
+    monkeypatch.setattr(sender_mod, "sync_sending_mode", no_sync)
+    sender = Sender.__new__(Sender)
+    sender.state, sender.config = db, only_config()
+    # However it got here: an imported contact, or one queued before the switch.
+    person = await add(db, first_name="Jo", last_name="Li", email="jo@acme.com", source="import")
+    item = {"kind": "sequence", "step": 1, "to_email": "jo@acme.com", "subject": "s", "body": "b"}
+    assert await sender._blocked(item, person, False) == ("cancelled", sender_mod.NAMED_ADDRESS_REASON)
+
+
+@pytest.mark.asyncio
+async def test_people_do_not_count_as_ready_to_write(db):
+    await add(db, first_name="Jo", last_name="Li", email="jo@acme.com")
+    await add(db, email="info@acme.test", title="General inbox", source=COMPANY_INBOX_SOURCE)
+    # Counting Jo would keep choosing write_campaign with nothing to write.
+    assert await db.count_writable_prospects() == 2
+    assert await db.count_writable_prospects(True) == 1
+    assert (await db.get_state_summary(True))["writable_prospects"] == 1
+
+
+@pytest.mark.parametrize("on, reached", [
+    (True, ["info@acme.test"]), (False, ["info@acme.test", "jo@acme.com"])])
+@pytest.mark.asyncio
+async def test_only_company_inboxes_are_staged_and_sent(db, monkeypatch, on, reached):
+    monkeypatch.setattr(Cfg.channels.email, "company_inboxes_only", on, raising=False)
+    monkeypatch.setattr(Cfg.channels.email, "require_approval", True)   # restored after
+    jo = await add(db, first_name="Jo", last_name="Li", email="jo@acme.com")
+    team = await add(db, email="info@acme.test", title="General inbox",
+                     company="Acme Roofing", source=COMPANY_INBOX_SOURCE)
+    provider = FakeProvider()
+    await seed_campaign(db, [jo.id, team.id])
+    await make_sender(db, provider, require_approval=False).run()
+    assert sorted({row["to_email"] for row in await db.get_outbox()}) == reached
+    assert sorted(m["to"] for m in provider.sent) == reached
+
+
+@pytest.mark.asyncio
+async def test_queued_cold_email_is_cancelled_but_a_reply_still_goes(db, monkeypatch):
+    monkeypatch.setattr(Cfg.channels.email, "company_inboxes_only", True, raising=False)
+    monkeypatch.setattr(Cfg.channels.email, "require_approval", True)
+    jo = await add(db, first_name="Jo", last_name="Li", email="jo@acme.com")
+    for kind in ("sequence", "reply"):
+        await db.add_outbox_item(
+            prospect_id=jo.id, to_email="jo@acme.com", subject=f"a {kind}", body="Shall we talk?",
+            send_at="2020-01-01T00:00:00", status="approved", campaign_id="c1", step=1, kind=kind)
+    provider = FakeProvider()
+    await make_sender(db, provider).run()
+    assert [m["subject"] for m in provider.sent] == ["a reply"]
+    [cold] = [row for row in await db.get_outbox() if row["kind"] == "sequence"]
+    assert (cold["status"], cold["error"]) == ("cancelled", sender_mod.NAMED_ADDRESS_REASON)

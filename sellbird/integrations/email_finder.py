@@ -201,6 +201,7 @@ reception frontdesk front appointments appointment schedule scheduling dispatch
 customerservice customercare care clients client mail email general main owner
 manager management operations ops legal privacy compliance security it tech
 feedback reviews referrals warranty claims insurance parts shop store
+iroda titkarsag kapcsolat ertekesites recepcio rendelo ugyfelszolgalat
 """.split())
 
 def pattern_from_local(local: str) -> Optional[tuple[str, float]]:

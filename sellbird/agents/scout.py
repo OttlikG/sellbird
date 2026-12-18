@@ -40,7 +40,7 @@ from sellbird.brain import Brain
 from sellbird.collectors import people as people_mod
 from sellbird.collectors.discover import site_name_from_html
 from sellbird.collectors.profile import _reads_like_title, fold_accents, looks_like_challenge
-from sellbird.config import SellbirdConfig, EnvConfig, live_do_not_contact
+from sellbird.config import SellbirdConfig, EnvConfig, company_inboxes_only, live_do_not_contact
 from sellbird.gate import do_not_contact_domain_match
 from sellbird.integrations.email_finder import (
     DEFAULT_PATTERN, SMALL_BUSINESS_PATTERN, find_email, site_email_evidence,
@@ -48,7 +48,7 @@ from sellbird.integrations.email_finder import (
 )
 from sellbird.integrations.linkedin import LinkedInAutomation
 from sellbird.models.company import Company
-from sellbird.models.prospect import COMPANY_INBOX_SOURCE, Prospect
+from sellbird.models.prospect import COMPANY_INBOX_SOURCE, GENERAL_INBOX_LOCALS, Prospect
 from sellbird.public_http import public_http_client
 from sellbird.state import StateManager
 from sellbird.untrusted import UNTRUSTED_RULE, fence
@@ -91,13 +91,11 @@ SMALL_COMPANY_MAX = 20
 LOCAL_BUSINESS_SOURCES = ("discover:osm", "discover:dataforseo_listings")
 
 # Company-inbox fallback: pages that publish a general address, and the
-# only mailboxes it will use, most likely read by the owner first. An
-# allowlist, not a blocklist: a personal address (jane.doe@) on a contact
-# page is a person Sellbird chose not to target, never "the team".
-INBOX_PAGES = ("/contact", "/contact-us")
-INBOX_PREFERRED = ("owner", "office", "info", "contact", "contactus", "hello",
-                   "team", "service", "sales", "estimates", "quotes",
-                   "inquiries", "enquiries", "admin", "support")
+# only mailboxes it will use, most likely read by the owner first. A
+# personal address (jane.doe@) on a contact page is a person Sellbird chose
+# not to target, never "the team".
+INBOX_PAGES = ("/contact", "/contact-us", "/kapcsolat")
+INBOX_PREFERRED = GENERAL_INBOX_LOCALS
 MAX_PROSPECTS_PER_CYCLE = 25
 
 # Hunter domain-searches per heartbeat. The monthly budget itself is shared
@@ -195,6 +193,11 @@ class Scout:
         if self.config.channels.linkedin.enabled and self.env.linkedin_email:
             strategies.append(("profile_search", self._prospect_via_profile_search))
         strategies.append(("company_discovery", self._prospect_via_company_discovery))
+
+        if company_inboxes_only(self.config):
+            # These three only ever find named people.
+            strategies = [(name, s) for name, s in strategies
+                          if name not in ("hunter", "linkedin", "profile_search")]
 
         for name, strategy in strategies:
             try:
@@ -1648,7 +1651,17 @@ Respond ONLY with the JSON array."""
         signal_note: str = "",
         source: str = "company_website",
     ) -> list[Prospect]:
-        """Team-page scrape → ICP-matched, email-resolved, deduped prospects."""
+        """Team-page scrape → ICP-matched, email-resolved, deduped prospects.
+
+        With channels.email.company_inboxes_only, nobody is looked up by
+        name: only the company's own published general address is used."""
+        if company_inboxes_only(getattr(self, "config", None)):
+            if not await self._company_uncontacted(company_id):
+                return []
+            inbox = await self._company_inbox_prospect(
+                company_id, domain, company_name, industry, signal_note,
+            )
+            return [inbox] if inbox else []
         try:
             team_members = await self._scrape_team_page(domain)
         except Exception as e:
@@ -1788,7 +1801,7 @@ Respond ONLY with the JSON array."""
         if not prospect.is_valid() or await self._is_duplicate_prospect(prospect):
             return None
         self._remember_prospect(prospect)
-        logger.info(f"Scout: No named owner at {domain}; using its published inbox {email} [{status}]")
+        logger.info(f"Scout: Using the published inbox {email} for {domain} [{status}]")
         return prospect
 
     async def _find_inbox_address(self, domain: str) -> str:
@@ -1804,7 +1817,7 @@ Respond ONLY with the JSON array."""
             return ""
         domain = self._host(domain)
         pages = list(site["pages"])
-        if not any("contact" in url.lower() for url, _ in pages[1:]):
+        if not any(word in url.lower() for url, _ in pages[1:] for word in ("contact", "kapcsolat")):
             for path in INBOX_PAGES:
                 url = f"{site['base']}{path}"
                 if people_mod._norm_url(url) in site["tried"]:

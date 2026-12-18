@@ -5004,6 +5004,8 @@ function limitsHtml(d) {
         d.follow_ups ? escHtml(String(d.sequence_length)) + ' emails' : 'Off') +
       r('Catch-all addresses', 'Addresses that cannot be confirmed either way. <code>channels.email.send_to_risky</code>',
         d.send_to_risky ? 'Sent to' : 'Not sent to') +
+      r('Who gets cold email', 'A company\'s general address is one like info@ or office@. <code>channels.email.company_inboxes_only</code>',
+        d.company_inboxes_only ? 'Company inboxes only' : 'People and company inboxes') +
       '<p class="w-f">Change these in ' + file + '. A running Sellbird picks them up on its next cycle.</p></div></section>' +
     (t ? '<section class="sec"><h2>Text limits</h2><div class="w">' +
       r('Texting', t.enabled ? 'Approved texts go out each cycle.' : 'Nothing sends while it is off.', t.enabled ? 'On' : 'Off', t.enabled ? 'good' : '') +

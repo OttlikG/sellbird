@@ -56,6 +56,9 @@ channels:
     # phone_numbers: ["+1 555 010 2000"]  # your own numbers; on autopilot, an
     #                                  # email giving any other number waits for you
     send_to_risky: false        # also send to catch-all domains (off = safest)
+    # company_inboxes_only: true  # cold email only to a company's general address
+    #                           # (info@, office@), never a named person's, for
+    #                           # countries where a person must agree first
     # min_write_score: 60       # only write for prospects Scout scored at
     #                           # least this (0-100); 0 or unset = everyone
     max_bounce_rate: 0.05       # pause all sending if bounces exceed this

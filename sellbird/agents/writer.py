@@ -15,7 +15,9 @@ import re
 from datetime import datetime, timezone
 
 from sellbird.brain import Brain
-from sellbird.config import EmailRulesError, SellbirdConfig, compliance_of, load_email_rules
+from sellbird.config import (
+    EmailRulesError, SellbirdConfig, company_inboxes_only, compliance_of, load_email_rules,
+)
 from sellbird.email_style import (
     BREAKUP_MAX_WORDS, FIRST_EMAIL_MAX_WORDS, FOLLOW_UP_MAX_WORDS,
     style_problems, tidy, with_sign_off,
@@ -23,6 +25,7 @@ from sellbird.email_style import (
 from sellbird.humanize import humanize, humanizer_enabled
 from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 from sellbird.models.campaign import Campaign, EmailStep
+from sellbird.models.prospect import is_general_address
 from sellbird.state import WRITABLE_EMAIL_STATUSES, StateManager
 from sellbird.sending_mode import sync_sending_mode
 from sellbird.site_facts import site_facts
@@ -259,6 +262,9 @@ class Writer:
             p for p in new_prospects
             if p.email and (p.email_status or "guess") in WRITABLE_EMAIL_STATUSES
         ]
+        # channels.email.company_inboxes_only: the send gate would cancel it.
+        if company_inboxes_only(self.config):
+            prospects_with_email = [p for p in prospects_with_email if is_general_address(p.email)]
         # Someone at their company already replied: no cold email to write.
         prospects_with_email = [
             p for p in prospects_with_email

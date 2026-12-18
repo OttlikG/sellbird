@@ -13,7 +13,7 @@ from sellbird.extensions import run_tick_steps
 from sellbird.sending_mode import sync_sending_mode
 from sellbird.config import (
     ConfigError, load_config, load_env, SellbirdConfig, legacy_sending_held, sending_notice,
-    compliance_notice, send_window_of,
+    company_inboxes_only, compliance_notice, send_window_of,
 )
 from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 from sellbird.pidfile import (
@@ -170,7 +170,7 @@ async def decide_next_action(
     stayed open, and one waiting on the prospect can stay open for weeks.
     """
     if summary is None:
-        summary = await state.get_state_summary()
+        summary = await state.get_state_summary(company_inboxes_only(config))
 
     # Only prospects the Writer can draft for trigger writing: one with a
     # guessed email stays 'new' for good, and counting it starved Scout.
@@ -405,7 +405,7 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
                 action = "quiet_hours_send"
             else:
                 logger.info("Checking pipeline state...")
-                summary = await state.get_state_summary()
+                summary = await state.get_state_summary(company_inboxes_only(config))
                 action = await decide_next_action(brain, state, config, summary=summary)
 
             # 5. Execute — run independent agents in parallel where possible

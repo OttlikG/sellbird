@@ -16,7 +16,7 @@ import random
 import re
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
@@ -105,7 +105,22 @@ META_PIXEL = (r"connect\.facebook\.net/[^\"']*fbevents\.js", r"fbq\s*\(\s*['\"]i
 BOOKING_HINTS = (r"calendly\.com", r"acuityscheduling", r"schedulicity",
                  r"squareup\.com/appointments", r"setmore", r"book(ing)?[-_]?now",
                  r"schedule[-_]?(an?[-_])?(appointment|estimate|consultation)",
-                 r"housecallpro", r"getjobber\.com", r"servicetitan")
+                 r"housecallpro", r"getjobber\.com", r"servicetitan",
+                 # Booking tools common in Hungary and its neighbours.
+                 r"foglaljorvost\.hu", r"foglalsz\.hu", r"mymedio\.hu", r"salonic\.hu",
+                 r"booked4\.us", r"minup\.io", r"reservio\.com", r"booksy\.com",
+                 r"fresha\.com", r"sabeeapp\.com", r"sumupbookings\.com")
+# Hungarian booking links and buttons, on accent-folded, lower-case labels:
+# "Időpontfoglalás", "Foglaljon időpontot", "Asztalfoglalás", "Online
+# bejelentkezés". Labels only: prose says "időpontfoglalás telefonon". Never
+# "foglalkoz..." (employment, occupational), which shares the stem.
+_HU_BOOKING = re.compile(
+    r"\bidopont\w*[\s-]*(foglal(?!koz)|ker)|\b(foglal(j|jon|jatok|junk)|ker(j|jen|ek))\b.{0,15}\bidopont"
+    r"|\b(szoba|asztal|szallas|terem|online)[\s-]*(idopont)?[\s-]*foglal(?!koz)"
+    r"|\b(online|paciens|beteg|szerviz)[\s-]*bejelentkez"
+    r"|\bfoglalas|^(foglalj|foglaljon|bejelentkezes)( most| online| itt)?\W*$|^idopont\W*$")
+# "Bejelentkezés" is also the word for signing in to an account.
+_LOGIN_HREF = re.compile(r"login|log-in|signin|sign-in|belepes|account|fiok|profil|user", re.I)
 
 AI_CRAWLERS = ("gptbot", "google-extended", "ccbot", "anthropic-ai", "claudebot",
                "perplexitybot", "bytespider")
@@ -113,15 +128,31 @@ AI_CRAWLERS = ("gptbot", "google-extended", "ccbot", "anthropic-ai", "claudebot"
 TEAM_PATHS = ("/team", "/about", "/about-us", "/our-team", "/staff",
               "/leadership", "/meet-the-team", "/company/team")
 CAREERS_PATHS = ("/careers", "/jobs", "/join-us", "/employment", "/hiring",
-                 "/about/careers", "/careers/")
+                 "/about/careers", "/careers/", "/karrier")
 # A homepage link to the careers page beats guessing paths: careers.acme.com
 # and /company/jobs are as common as /careers. Whole path segments and whole
 # anchors only: "/scheduling/hiring-marketplaces" is a product page.
-_CAREERS_HOST = re.compile(r"^(careers?|jobs|join)\.", re.I)
+# Segments and anchors are matched with accents folded, so the Hungarian
+# words ("karrier", "állásajánlatok", "csatlakozz hozzánk") are written plain.
+_CAREERS_HOST = re.compile(r"^(careers?|jobs|join|karrier)\.", re.I)
 _CAREERS_SEGMENTS = frozenset("""careers career jobs join join-us joinus work-with-us
-open-roles open-positions hiring""".split())
+open-roles open-positions hiring
+karrier allasok allasajanlat allasajanlatok munkalehetosegek csatlakozz
+csatlakozz-hozzank nyitott-poziciok""".split())
 _CAREERS_ANCHOR = re.compile(r"^(careers?|jobs|join us|join (our|the) team|we['’]?re hiring"
-                             r"|open (roles|positions)|work with us)$", re.I)
+                             r"|open (roles|positions)|work with us"
+                             r"|karrier|allasok|allasajanlat(ok)?|munkalehetosegek"
+                             r"|csatlakozz(on)? hozzank|nyitott poziciok|dolgozz velunk)$", re.I)
+# Hungarian job titles on a careers page. Titles are compounds in the
+# nominative ("szoftverfejlesztő", "villanyszerelő"), so a word may start
+# anywhere but must end there: "munkatársaink" (our colleagues) and
+# "fejlesztőt" are prose, not a posting. Matched on accent-folded text.
+# A webshop's menu sits on its careers page too, so products named with the
+# same words are left out: "áramfejlesztő" (a generator), "szerelő kesztyű".
+_HU_ROLE = re.compile(r"(programozo|mernok|rendszergazda|tesztelo|uzemelteto"
+                      r"|ertekesito|munkatars|asszisztens|gyakornok|technikus"
+                      r"|(?:(?<!aram)(?<!keszseg)(?<!kepesseg)fejleszto|szerelo)"
+                      r"(?!\s+(?:kesztyu|jatek|eszkoz|szerszam|keszlet|szett|ruha|cipo)))\b", re.I)
 # Roles recorded per company from a board. The first few say it; twenty rows
 # of "Account Executive, <city>" don't say more.
 MAX_BOARD_ROLES = 5
@@ -148,6 +179,24 @@ def fold_accents(text: str) -> str:
 
 def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text or "")
+
+
+def books_in_hungarian(html: str) -> bool:
+    """Does a link or button offer booking in Hungarian? A phone or email
+    link doesn't count, and neither does signing in to an account."""
+    for m in re.finditer(r"(?is)<(a|button)\b([^>]*)>(.*?)</\1>", _strip_code(html)):
+        label = html_unescape(re.sub(r"(?s)<[^>]+>", " ", m.group(3)))
+        label = re.sub(r"\s+", " ", fold_accents(nfc(label))).strip().lower()
+        if not label or len(label) > 60 or not _HU_BOOKING.search(label):
+            continue
+        href = re.search(r"""(?i)\bhref\s*=\s*["']\s*([^"']*)""", m.group(2))
+        target = href.group(1).lower() if href else ""
+        if target.startswith(("tel:", "mailto:")):
+            continue
+        if "bejelentkez" in label and _LOGIN_HREF.search(target):
+            continue
+        return True
+    return False
 
 
 # Words that are never part of a person's name. Without this, headings like
@@ -931,10 +980,11 @@ class ProfileCollector:
                     host == domain or host.endswith("." + domain)):
                 continue
             anchor = re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", link.group(2))).strip()
-            segments = {seg.lower() for seg in parsed.path.split("/") if seg}
+            segments = {fold_accents(nfc(unquote(seg))).lower()
+                        for seg in parsed.path.split("/") if seg}
             if (segments or host != domain) and (
                     _CAREERS_HOST.match(host) or segments & _CAREERS_SEGMENTS
-                    or _CAREERS_ANCHOR.match(html_unescape(anchor))):
+                    or _CAREERS_ANCHOR.match(fold_accents(nfc(html_unescape(anchor))))):
                 html = await self._get(url)
                 if html and len(html) > 500:
                     return url, html
@@ -966,10 +1016,11 @@ class ProfileCollector:
             for m in re.finditer(
                 r"(?is)<(h[2-5]|a|li)[^>]*>\s*([^<]{6,70})\s*</\1>", _strip_code(chtml)
             ):
-                t = re.sub(r"\s+", " ", m.group(2)).strip()
+                t = nfc(html_unescape(re.sub(r"\s+", " ", m.group(2)).strip()))
                 if re.search(r"\b(hiring|apply|position|opening|wanted|"
                              r"technician|installer|sales|manager|foreman|"
-                             r"estimator|crew|representative)\b", t, re.I):
+                             r"estimator|crew|representative)\b", t, re.I) or (
+                        _HU_ROLE.search(fold_accents(t))):
                     if t.lower() not in [r.lower() for r in roles]:
                         roles.append(t)
                 if len(roles) >= 3:
@@ -1173,7 +1224,8 @@ class ProfileCollector:
         add("NO_SCHEMA_MARKUP", num=0 if has_schema else 1)
 
         # Booking gap
-        add("NO_ONLINE_BOOKING", num=0 if self._any(home, BOOKING_HINTS) else 1)
+        bookable = self._any(home, BOOKING_HINTS) or books_in_hungarian(home)
+        add("NO_ONLINE_BOOKING", num=0 if bookable else 1)
 
         # The About page, fetched once for the startup signals below.
         about_page: list[tuple[str, str]] = []

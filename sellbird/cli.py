@@ -224,7 +224,12 @@ def cmd_status(args):
     async def _status():
         state = StateManager()
         await state.init_db()
-        summary = await state.get_state_summary()
+        from sellbird.config import company_inboxes_only, load_config
+        try:
+            inboxes_only = company_inboxes_only(load_config())
+        except Exception:
+            inboxes_only = False    # a broken config is reported below
+        summary = await state.get_state_summary(inboxes_only)
 
         print("\n  Sellbird Pipeline Status")
         print("  " + "=" * 40)

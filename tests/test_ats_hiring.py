@@ -346,6 +346,56 @@ async def test_a_dead_board_falls_back_to_reading_the_careers_page():
     assert [(o["signal_code"], o["value_text"]) for o in obs] == [("HIRING_ROLE", "Sales Manager")]
 
 
+HU_CAREERS = ("<html>" + "y" * 600 + "<h2>Nyitott pozíciók</h2><h3>Munkatársaink</h3>"
+              "<h3>Szoftverfejlesztő</h3><li>Ügyfélszolgálati munkat&aacute;rs</li></html>")
+HU_ROLES = [("HIRING_ROLE", "Szoftverfejlesztő"), ("HIRING_ROLE", "Ügyfélszolgálati munkatárs")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("href, anchor", [
+    ("/karrier", "Karrier"),                                       # Hungarian path segment
+    ("/hu/%C3%A1ll%C3%A1saj%C3%A1nlatok", "Tovább"),               # percent-encoded accents
+    ("/rolunk/bovulunk", "Csatlakozz hozzánk"),                    # the anchor alone says it
+    ("/rolunk/bovulunk", "&Aacute;ll&aacute;sok"),                 # anchor written as entities
+])
+async def test_a_hungarian_careers_link_is_followed(href, anchor):
+    home = "<html><body>" + "x" * 600 + f"<a href='{href}'>{anchor}</a></body></html>"
+    url = "https://acme.com" + href
+    c = _collector({"HIRING_ROLE"}, {"https://acme.com": home, url: HU_CAREERS}, {})
+    obs = await c.profile_company("c1", "acme.com")
+    assert [(o["signal_code"], o["value_text"]) for o in obs] == HU_ROLES
+    assert all(o["evidence_url"] == url for o in obs)
+
+
+@pytest.mark.asyncio
+async def test_karrier_is_tried_when_the_homepage_links_no_careers_page():
+    home = "<html><body>" + "x" * 600 + "</body></html>"
+    c = _collector({"HIRING_ROLE"}, {"https://acme.com": home,
+                                     "https://acme.com/karrier": HU_CAREERS}, {})
+    obs = await c.profile_company("c1", "acme.com")
+    assert [(o["signal_code"], o["value_text"]) for o in obs] == HU_ROLES
+
+
+@pytest.mark.parametrize("label, is_role", [
+    ("Java fejlesztő Budapest", True), ("Szoftverfejlesztő (React)", True),
+    ("Villanyszerelő", True), ("Szerelő munkatárs", True),
+    ("Diesel áramfejlesztő", False), ("Kreatív és készségfejlesztő", False),
+    ("Fejlesztő játékok", False), ("Szerelő kesztyű", False),
+])
+def test_a_webshops_products_are_not_hungarian_job_titles(label, is_role):
+    from sellbird.collectors.profile import _HU_ROLE, fold_accents
+    assert bool(_HU_ROLE.search(fold_accents(label))) is is_role
+
+
+@pytest.mark.asyncio
+async def test_hungarian_headings_that_are_not_postings_are_skipped():
+    careers = ("<html>" + "y" * 600 + "<h2>Állásajánlatok</h2><h3>Munkatársat keresünk</h3>"
+               "<h3>Fejlesztőt keresünk?</h3><li>Vezetőség</li></html>")
+    c = _collector({"HIRING_ROLE"}, {"https://acme.com": HOME.replace("/careers", "/karrier"),
+                                     "https://acme.com/karrier": careers}, {})
+    assert await c.profile_company("c1", "acme.com") == []
+
+
 @pytest.mark.asyncio
 async def test_no_feed_request_unless_a_hiring_signal_is_confirmed():
     home = HOME.replace("/careers", "https://jobs.lever.co/acme")

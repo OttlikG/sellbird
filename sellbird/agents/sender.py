@@ -19,8 +19,8 @@ from datetime import datetime, timedelta, timezone
 
 from sellbird.brain import Brain
 from sellbird.config import (
-    SellbirdConfig, EnvConfig, cold_daily_cap, compliance_footer_lines, compliance_notice,
-    compliance_of, live_do_not_contact, operator_timezone, send_window_of,
+    SellbirdConfig, EnvConfig, cold_daily_cap, company_inboxes_only, compliance_footer_lines,
+    compliance_notice, compliance_of, live_do_not_contact, operator_timezone, send_window_of,
 )
 from sellbird import extensions
 from sellbird.gate import autopilot_review, do_not_contact_match, pre_send_check
@@ -34,6 +34,7 @@ from sellbird.integrations.precleared import (
 from sellbird.integrations.signature import signature_problem
 from sellbird.email_style import style_problems
 from sellbird.mailboxes import Inboxes, load_inboxes
+from sellbird.models.prospect import is_general_address
 from sellbird.sending_mode import SIGNATURE_HOLD_PREFIX, sync_sending_mode
 from sellbird.state import (
     AUTOPILOT_OFF_REASON, COLLEAGUE_REPLIED, HAND_SENT_REASON, HELD_FOR_REVIEW,
@@ -79,6 +80,8 @@ SENDABLE_STATUSES = {"new", "queued"}
 # "risky" (catch-all domains) is opt-in via config. Never send to a "guess"
 # or "invalid" address — that bounces and burns the sending domain.
 SENDABLE_EMAIL_STATUSES = {"verified"}
+# Why a cold email was cancelled under channels.email.company_inboxes_only.
+NAMED_ADDRESS_REASON = "not a company's general address (channels.email.company_inboxes_only)"
 SENDABLE_EMAIL_STATUSES_WITH_RISKY = {"verified", "risky"}
 
 
@@ -454,6 +457,9 @@ class Sender:
             if await self.state.is_suppressed(email):  # never emailed, on Instantly too
                 logger.debug(f"Sender: Skipping {email} (suppressed).")
                 continue
+            if company_inboxes_only(self.config) and not is_general_address(email):
+                logger.debug(f"Sender: Skipping {email} ({NAMED_ADDRESS_REASON}).")
+                continue
             # Deliverability gate: never send to unverified/guessed addresses —
             # bounces are the fastest way to torch a sending domain.
             if (prospect.email_status or "guess") not in sendable_email:
@@ -659,8 +665,10 @@ class Sender:
             else SENDABLE_EMAIL_STATUSES
         )
 
+        inboxes_only = company_inboxes_only(self.config)
         staged = 0
         skipped = 0
+        named = 0
         answered = 0
         now = _utcnow()
         seen_emails: set[str] = set()
@@ -676,6 +684,9 @@ class Sender:
             if prospect.status not in SENDABLE_STATUSES:
                 continue
             if await self.state.is_suppressed(email):  # never staged
+                continue
+            if inboxes_only and not is_general_address(email):
+                named += 1
                 continue
             if (prospect.email_status or "guess") not in sendable_email:
                 skipped += 1
@@ -724,6 +735,10 @@ class Sender:
             logger.info(
                 f"Sender: held back {skipped} prospect(s) with unverified "
                 f"emails from '{campaign.name}'."
+            )
+        if named:
+            logger.info(
+                f"Sender: left out {named} prospect(s) from '{campaign.name}': {NAMED_ADDRESS_REASON}."
             )
         if answered:
             logger.info(
@@ -822,6 +837,10 @@ class Sender:
         if suppressed:
             return "cancelled", f"suppressed ({suppressed})"
         if item["kind"] == "sequence":
+            # Whatever found or queued it: a named person's address gets no
+            # cold email while the operator allows only company inboxes.
+            if company_inboxes_only(self.config) and not is_general_address(item["to_email"]):
+                return "cancelled", NAMED_ADDRESS_REASON
             # Stop-on-reply / opt-out: never continue a sequence after contact.
             if prospect.status in STOP_STATUSES:
                 return "cancelled", f"prospect status '{prospect.status}'"

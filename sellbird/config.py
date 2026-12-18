@@ -254,6 +254,12 @@ class SignatureConfig(BaseModel):
         return v
 
 
+def company_inboxes_only(config) -> bool:
+    """channels.email.company_inboxes_only, or False when a config has none."""
+    email = getattr(getattr(config, "channels", None), "email", None)
+    return getattr(email, "company_inboxes_only", False) is True
+
+
 class EmailChannelConfig(BaseModel):
     enabled: bool = True
     # "instantly" (legacy), "gmail" (Gmail/Workspace via API — recommended),
@@ -270,6 +276,13 @@ class EmailChannelConfig(BaseModel):
     # mailboxes. Off by default — catch-alls accept everything, so a bad
     # guess still bounces.
     send_to_risky: bool = False
+    # When True, cold email goes only to a company's general address (info@,
+    # office@), never to a named person's. For countries where emailing a
+    # person needs their consent first but a company's own address doesn't
+    # (Hungary). Scout stops looking for people, and the send gate cancels a
+    # cold email to anyone else. It can't tell a sole trader's info@ from a
+    # company's. Replies are never held.
+    company_inboxes_only: bool = False
     # Don't write for prospects scored below this (0-100, Scout's fit
     # score). 0, the default, writes for everyone with a deliverable
     # address, as before. Raising it keeps Claude calls (and sends) for the

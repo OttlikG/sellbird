@@ -19,7 +19,7 @@ from pathlib import Path
 import aiosqlite
 
 from sellbird.models.company import Company
-from sellbird.models.prospect import Prospect
+from sellbird.models.prospect import GENERAL_INBOX_LOCALS, Prospect
 from sellbird.models.campaign import Campaign, EmailStep  # noqa: F401 (EmailStep re-exported)
 from sellbird.models.conversation import Conversation, Message  # noqa: F401
 
@@ -3142,15 +3142,21 @@ class StateManager:
                         return True
         return False
 
-    async def count_writable_prospects(self) -> int:
-        """New prospects the Writer can draft for (a deliverable email)."""
+    async def count_writable_prospects(self, company_inboxes_only: bool = False) -> int:
+        """New prospects the Writer can draft for (a deliverable email, and
+        with ``company_inboxes_only`` a company's general address)."""
         marks = ",".join("?" for _ in WRITABLE_EMAIL_STATUSES)
+        general, params = "", WRITABLE_EMAIL_STATUSES
+        if company_inboxes_only:
+            general = ("AND LOWER(SUBSTR(email, 1, INSTR(email, '@') - 1)) IN "
+                       f"({','.join('?' for _ in GENERAL_INBOX_LOCALS)})")
+            params = (*WRITABLE_EMAIL_STATUSES, *GENERAL_INBOX_LOCALS)
         async with self._connect() as db:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects p
                     WHERE status = 'new' AND email != ''
-                      AND email_status IN ({marks}) AND NOT {_company_answered('p')}""",
-                WRITABLE_EMAIL_STATUSES,
+                      AND email_status IN ({marks}) {general} AND NOT {_company_answered('p')}""",
+                params,
             ) as cursor:
                 return (await cursor.fetchone())[0]
 
@@ -3607,7 +3613,7 @@ class StateManager:
 
     # ── Summary for Decision Making ──
 
-    async def get_state_summary(self) -> dict:
+    async def get_state_summary(self, company_inboxes_only: bool = False) -> dict:
         prospect_counts = await self.count_prospects_by_status()
         today = date.today().isoformat()
         async with self._connect() as db:
@@ -3640,7 +3646,8 @@ class StateManager:
             # The 'new' prospects the Writer can act on. A guessed or invalid
             # address stays 'new' forever, so deciding from the raw count
             # would keep choosing write_campaign with nothing to write.
-            "writable_prospects": await self.count_writable_prospects(),
+            # Nor does one channels.email.company_inboxes_only rules out.
+            "writable_prospects": await self.count_writable_prospects(company_inboxes_only),
             # Unusable ones found in the last day: the heartbeat pauses
             # prospecting for the day when these alone fill the backlog.
             "recent_unusable_prospects": await self.count_recent_unusable_prospects(),

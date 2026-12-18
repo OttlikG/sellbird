@@ -7,7 +7,9 @@ import tempfile
 import pytest
 import pytest_asyncio
 
-from sellbird.collectors.profile import ProfileCollector, title_looks_like_role, _strip_code
+from sellbird.collectors.profile import (
+    ProfileCollector, books_in_hungarian, title_looks_like_role, _strip_code,
+)
 from sellbird.models.company import Company
 from sellbird.models.prospect import Prospect
 from sellbird.signals import SIGNAL_CATALOG, seed_signal_catalog
@@ -289,3 +291,55 @@ async def test_profile_uses_homepage_brand_over_service_location_title(
         await c.run([{"id": cid, "name": current, "domain": domain}])
     assert (await state.get_company_by_domain(domain)).name == brand
     assert (await state.get_prospect(pid)).company == brand
+
+
+# ── online booking, in Hungarian ──
+
+@pytest.mark.parametrize("html", [
+    '<a href="/idopontfoglalas">Időpontfoglalás</a>',
+    '<a href="#booking"><span>Online</span> id&#337;pontfoglal&aacute;s</a>',
+    "<button>Foglalj időpontot!</button>",
+    '<a href="/foglalas">Foglaljon most időpontot</a>',
+    '<a href="/idopont">Kérjen időpontot</a>',
+    '<a href="/szobak">Szobafoglalás</a>',
+    '<a href="/asztal">Asztalfoglalás</a>',
+    '<a href="/foglalas">FOGLALÁS</a>',
+    '<a href="/orvosok">Orvos foglalás</a>',
+    '<a href="/naptar">Időpont</a>',
+    '<a href="/bejelentkezes">Bejelentkezés</a>',
+    '<a href="/uj">Új páciens bejelentkezés itt</a>',
+])
+def test_hungarian_booking_links_are_recognised(html):
+    assert books_in_hungarian(html)
+
+
+@pytest.mark.parametrize("html", [
+    "<p>Időpontfoglalás telefonon munkanapokon.</p>",                   # prose
+    '<a href="tel:+3610000000">Időpontfoglalás: +36 1 000 0000</a>',    # by phone
+    '<a href="mailto:info@acme.example">Időpontfoglalás</a>',
+    '<a href="/fiok/belepes">Bejelentkezés</a>',                        # signing in
+    '<a href="/wp-login.php">Online bejelentkezés</a>',
+    '<a href="/uzem">Foglalkozás-egészségügy</a>',                      # occupational health
+    '<a href="/ber">Egyszerűsített foglalkoztatás</a>',                 # employment
+    '<a href="/kapcsolat">Kapcsolat</a>',
+    "<script>var a = '<a href=\"/x\">Időpontfoglalás</a>'</script>",
+])
+def test_other_hungarian_wording_is_not_booking(html):
+    assert not books_in_hungarian(html)
+
+
+@pytest.mark.parametrize("link, missing", [
+    ('<a href="/idopontfoglalas">Időpontfoglalás</a>', 0),
+    ('<a href="https://acme.salonic.hu">Naptár</a>', 0),
+    ('<a href="/kapcsolat">Kapcsolat</a>', 1),
+])
+@pytest.mark.asyncio
+async def test_the_booking_signal_reads_hungarian_sites(link, missing):
+    c = ProfileCollector(None, {"NO_ONLINE_BOOKING"})
+
+    async def get(url):
+        return f"<html><body>{'x' * 600}{link}</body></html>" if url == "https://acme.example" else ""
+
+    c._get = get
+    [seen] = await c.profile_company("c1", "acme.example")
+    assert (seen["signal_code"], seen["value_num"]) == ("NO_ONLINE_BOOKING", missing)
