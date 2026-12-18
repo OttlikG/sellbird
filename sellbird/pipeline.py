@@ -16,6 +16,7 @@ not every row you hold.
 """
 
 import logging
+import time
 from dataclasses import dataclass, field
 
 logger = logging.getLogger("sellbird.pipeline")
@@ -61,13 +62,16 @@ async def run_profile_stage(
     limit: int = 100,
     stale_days: int = PROFILE_STALE_DAYS,
     config=None,
+    started: float | None = None,
 ) -> tuple[int, int, str]:
     """Profile whatever currently needs it.
 
-    Returns (companies, observations, run_id). Free — three HTTP requests per
-    business, no browser, no model call — so it is safe to run on every
-    heartbeat without touching the Claude budget. ``config`` says which open
-    roles count as hiring intent (``icp.hiring_signals``, else ``icp.titles``).
+    Returns (companies, observations, run_id), companies being the sites it
+    looked at. Free — three HTTP requests per business, no browser, no model
+    call — so it is safe to run on every heartbeat without touching the
+    Claude budget. ``config`` says which open roles count as hiring intent
+    (``icp.hiring_signals``, else ``icp.titles``). ``started`` is when the run
+    began, for Stop: a Stop pressed after it ends the reading early.
     """
     from sellbird.collectors.profile import profile_companies
 
@@ -77,8 +81,10 @@ async def run_profile_stage(
         return 0, 0, ""
 
     logger.info("profile: %d companies need a look", len(pending))
-    observations, run_id = await profile_companies(state, pending, config=config)
-    return len(pending), observations, run_id
+    outcome: dict = {}
+    observations, run_id = await profile_companies(state, pending, config=config,
+                                                   started=started, outcome=outcome)
+    return outcome.get("checked", len(pending)), observations, run_id
 
 
 async def run_prospecting(
@@ -101,6 +107,9 @@ async def run_prospecting(
     from sellbird.collectors.discover import DEFAULT_PROVIDER, run_discovery
 
     report = PipelineReport()
+    # One run from the user's side: a Stop pressed while discovery is going
+    # also keeps it from going on to read the sites.
+    started = time.time()
 
     discovery = await run_discovery(
         state, config, provider or DEFAULT_PROVIDER, queries,
@@ -120,7 +129,7 @@ async def run_prospecting(
     # have been interrupted, and observations go stale on a schedule.
     try:
         companies, observations, run_id = await run_profile_stage(
-            state, limit=profile_limit, config=config)
+            state, limit=profile_limit, config=config, started=started)
         report.profiled_companies = companies
         report.profile_observations = observations
         report.profile_run_id = run_id

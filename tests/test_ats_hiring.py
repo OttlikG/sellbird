@@ -790,3 +790,103 @@ async def test_a_karrier_subdomain_hit_is_recorded_as_the_company(state, monkeyp
     report = await run_discovery(state, cfg, "fake", build_queries(cfg, preset="hiring_hu")[:1])
     assert report.new_companies == 1, report.errors
     assert await state.get_company_by_domain("pelda.hu") is not None
+
+
+# ── discovery: job sites are never the employer on the hiring searches ──
+
+@pytest.mark.parametrize("domain, title, url", [
+    # named for the job
+    ("nextjobs.example", "Senior Frontend Engineer", ""),
+    ("jobfinder.example", "Frontend Engineer", ""),
+    ("geekjob.example", "Frontend Engineer", ""),
+    ("careerhub.example", "Full Stack Engineer", ""),
+    ("recruitfast.example", "React Developer", ""),
+    ("hiringnow.example", "Product Engineer", ""),
+    ("es.trabajo.example", "Desarrollador frontend", ""),
+    ("itjobboard.example", "Front End Software Engineer", ""),
+    ("talents.northvale.example", "Frontend Developer", ""),
+    # the big boards and agencies whose name doesn't say so
+    ("jooble.org", "Frontend Developer", ""), ("simplyhired.ie", "Frontend Engineer", ""),
+    ("relocate.me", "Senior Frontend Engineer", ""), ("builtin.com", "Frontend Engineer", ""),
+    ("roberthalf.com", "Full Stack Developer", ""), ("arc.dev", "Full Stack", ""),
+    ("template.webflow.io", "Front End Developer", ""),
+    # a listing or a search, wherever it is
+    ("board.example", "Senior Frontend Engineer", "https://board.example/companies/acme/jobs/1"),
+    ("list.example", "Frontend", "https://list.example/search?q=react+developer"),
+    ("list.example", "Frontend", "https://list.example/jobs?location=dublin"),
+    ("list.example", "Frontend", "https://list.example/jobs/view/123/frontend-engineer"),
+    ("list.example", "Frontend", "https://list.example/explore/jobs/123"),
+    # a title that describes a list of jobs
+    ("list.example", "Frontend Developer Jobs in Dublin", ""),
+    ("list.example", "Front End React Developer Job Vacancies", ""),
+    ("list.example", "240+ Remote Next.js Jobs", ""),
+    ("list.example", "SaaS Frontend Engineer Jobs (December 2026)", ""),
+])
+def test_job_sites_are_recognised(domain, title, url):
+    from sellbird.collectors.discover import is_job_site
+    assert is_job_site(domain, title, url)
+
+
+@pytest.mark.parametrize("domain, title, url", [
+    ("acme.example", "Senior Frontend Engineer | Acme",
+     "https://acme.example/careers/senior-frontend-engineer"),
+    # careers.northvale.example arrives already stripped by company_host
+    ("northvale.example", "Jobs at Northvale", "https://careers.northvale.example/jobs/123"),
+    ("pelda.hu", "Karrier | Példa Kft.", "https://pelda.hu/karrier"),
+    ("arc.example", "Full Stack Engineer – Arc", "https://arc.example/careers"),
+    ("dice.example", "Careers", "https://dice.example/about/careers"),
+    # a careers or jobs top-level domain is the employer's own
+    ("acme.careers", "Acme Careers", "https://www.acme.careers/"),
+    ("northvale.jobs", "Frontend Engineer", "https://northvale.jobs/frontend-engineer"),
+])
+def test_an_employers_own_careers_page_is_not_a_job_site(domain, title, url):
+    from sellbird.collectors.discover import is_job_site
+    assert not is_job_site(domain, title, url)
+
+
+class _Hits(_OneHit):
+    def __init__(self, hits):
+        self.hits = hits
+
+    async def fetch(self, client, env, query):
+        return [Business(name=title, raw_title=title, domain=domain, website=url or f"https://{domain}",
+                         source_url=url, provider="fake") for domain, title, url in self.hits]
+
+
+_MIXED_HITS = [
+    ("careers.acme.example", "Senior Frontend Engineer | Acme",
+     "https://careers.acme.example/jobs/senior-frontend-engineer"),
+    ("nextjobs.example", "Senior Frontend Engineer", "https://nextjobs.example/job/1"),
+    ("list.example", "Frontend Developer Jobs in Dublin", "https://list.example/frontend-dublin"),
+    ("board.example", "Frontend Engineer", "https://board.example/companies/northvale/jobs/2"),
+    ("recruitfast.example", "React Developer", "https://recruitfast.example/roles/3"),
+]
+
+
+@pytest.mark.parametrize("preset", ["hiring", "hiring_hu"])
+@pytest.mark.asyncio
+async def test_a_hiring_search_keeps_the_employer_and_drops_the_job_sites(state, monkeypatch, preset):
+    from sellbird.collectors import discover as D
+    monkeypatch.setitem(D.PROVIDERS, "fake", _Hits(_MIXED_HITS))
+    monkeypatch.setattr("sellbird.config.load_env", lambda: SimpleNamespace(model_dump=lambda: {}),
+                        raising=False)
+    await seed_signal_catalog(state)
+    await state.set_signal_status("FOUND_IN_SERP", "confirmed")
+    cfg = _config(hiring=("frontend engineer",))
+    report = await run_discovery(state, cfg, "fake", build_queries(cfg, preset=preset)[:1])
+    assert report.new_companies == 1 and report.junk == 4, report.errors
+    assert await state.get_company_by_domain("acme.example") is not None
+    seen = dict(report.as_dict()["junk_seen"])
+    assert {"nextjobs.example", "list.example", "board.example", "recruitfast.example"} <= set(seen)
+
+
+@pytest.mark.asyncio
+async def test_other_searches_still_keep_a_recruiter(state, monkeypatch):
+    """A recruiter is never the employer on a hiring search, but it can be
+    somebody's prospect: an ordinary search keeps it."""
+    from sellbird.collectors import discover as D
+    monkeypatch.setitem(D.PROVIDERS, "fake", _Hits(_MIXED_HITS[-1:]))
+    await seed_signal_catalog(state)
+    await state.set_signal_status("FOUND_IN_SERP", "confirmed")
+    report = await run_discovery(state, _config(), "fake", [DiscoveryQuery(term="recruiter")])
+    assert report.new_companies == 1 and report.junk == 0, report.errors

@@ -9,6 +9,13 @@ minor versions can still change behaviour.
 
 ### Added
 
+- **Site reading can be stopped.** A "Read websites" run had no Stop: the
+  card showed "Busy…" until up to 200 sites were read. Its button is now Stop,
+  as is the Discover tab's, and the run stops after the site it is reading;
+  the rest wait for the next run. A Stop pressed while a search is running also
+  keeps it from going on to read the sites. Stopping a run that only reads
+  sites doesn't pause discovery.
+
 - **OpenStreetMap finds restaurants and cafes.** The free source had no
   food-and-drink categories, so an ICP of restaurants or cafes stopped with
   "OpenStreetMap has no category". `restaurant`, `cafe` and `coffee` now map
@@ -16,6 +23,16 @@ minor versions can still change behaviour.
   `restoran`, `lokanta`, `meyhane` (restaurants and bars) and `kafe`.
 
 ### Fixed
+
+- **"Companies hiring for your roles" finds employers, not job boards.** A
+  search like `"frontend engineer" careers London` is answered mostly by job
+  boards, aggregators and recruiters, and each one was saved as a company to
+  read and write to. On the two hiring searches, a hit is now left out when its
+  site is named for jobs or is a known board or agency, when its address is a
+  search or listing page, or when its title describes a list of jobs; it counts
+  under "Filtered as junk". Other searches still keep recruiters, who can be
+  somebody's prospect. In a live check it left out 74 of 88 job sites and none
+  of the employers.
 
 - **An Overpass refusal is an error, not an empty market.** Overpass answers
   a ban or a runtime error (a query timeout, say) with a 200 and an `error` or

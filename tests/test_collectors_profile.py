@@ -343,3 +343,93 @@ async def test_the_booking_signal_reads_hungarian_sites(link, missing):
     c._get = get
     [seen] = await c.profile_company("c1", "acme.example")
     assert (seen["signal_code"], seen["value_num"]) == ("NO_ONLINE_BOOKING", missing)
+
+
+# ── Stop ──
+
+def _three_sites():
+    return [Company(name=n, domain=f"{n.lower()}.example") for n in ("Alpha", "Bravo", "Charlie")]
+
+
+async def _quiet_sites(monkeypatch, on_read=None):
+    """Sites that answer with nothing worth noting, and no pause between them."""
+    async def fake_resolve(self, domain):
+        if on_read:
+            await on_read(domain)
+        return f"https://{domain}", "<html></html>"
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(ProfileCollector, "_resolve_site", fake_resolve)
+    monkeypatch.setattr("sellbird.collectors.profile.asyncio.sleep", no_sleep)
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_the_reading_after_the_current_site(state, monkeypatch):
+    from sellbird.collectors.profile import request_profile_stop
+
+    rows = [{"id": await state.add_company(c), "name": c.name, "domain": c.domain}
+            for c in _three_sites()]
+    read = []
+
+    async def press_stop_on_the_first(domain):
+        read.append(domain)
+        if len(read) == 1:
+            await request_profile_stop(state)
+
+    await _quiet_sites(monkeypatch, press_stop_on_the_first)
+    async with ProfileCollector(state, set()) as c:
+        await c.run(rows)
+    assert read == ["alpha.example"], "the site being read finishes; no other starts"
+    assert (c.checked, c.stopped) == (1, "stopped")
+    assert await state.count_companies_needing_profile() == 2, "the rest wait for the next run"
+
+
+@pytest.mark.asyncio
+async def test_an_old_stop_does_not_block_the_next_run(state, monkeypatch):
+    from sellbird.collectors.profile import PROFILE_STOP
+
+    rows = [{"id": await state.add_company(c), "name": c.name, "domain": c.domain}
+            for c in _three_sites()]
+    await state.set_setting(PROFILE_STOP, "1000.0")   # pressed long before this run
+    await _quiet_sites(monkeypatch)
+    async with ProfileCollector(state, set()) as c:
+        await c.run(rows)
+    assert (c.checked, c.stopped) == (3, "")
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_began_earlier_stops_before_its_first_site(state, monkeypatch):
+    """A search that goes on to read sites passes its own start: a Stop
+    pressed while it was searching keeps it from reading any."""
+    import time
+    from sellbird.collectors.profile import request_profile_stop
+
+    rows = [{"id": await state.add_company(c), "name": c.name, "domain": c.domain}
+            for c in _three_sites()]
+    await request_profile_stop(state)
+    read = []
+
+    async def note(domain):
+        read.append(domain)
+
+    await _quiet_sites(monkeypatch, note)
+    async with ProfileCollector(state, set()) as c:
+        c.started = time.time() - 60
+        await c.run(rows)
+    assert read == [] and (c.checked, c.stopped) == (0, "stopped")
+
+
+@pytest.mark.asyncio
+async def test_profile_companies_reports_what_it_looked_at(state, monkeypatch):
+    from sellbird.collectors.profile import profile_companies
+
+    await seed_signal_catalog(state)
+    await state.set_signal_status("TECH_STACK", "confirmed")
+    rows = [{"id": await state.add_company(c), "name": c.name, "domain": c.domain}
+            for c in _three_sites()]
+    await _quiet_sites(monkeypatch)
+    outcome = {}
+    await profile_companies(state, rows, outcome=outcome)
+    assert outcome == {"checked": 3, "stopped": ""}

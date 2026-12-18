@@ -69,3 +69,29 @@ def test_a_run_that_went_quiet_is_not_shown_as_running(client):
          ((now - timedelta(minutes=2)).isoformat(),))
     runs = {r["id"]: r["status"] for r in client.get("/api/runs").json()}
     assert runs == {"old": "stalled", "new": "running"}
+
+
+def test_stop_on_a_site_reading_run_leaves_the_search_switch_alone(client, monkeypatch):
+    """Stopping a run that only reads sites must not pause scheduled discovery."""
+    import sellbird.dashboard as dash
+    from sellbird.collectors.profile import PROFILE_STOP
+
+    state = StateManager(str(client.db_path))
+    asyncio.run(state.init_db())
+    monkeypatch.setattr(dash, "_discovery_kind", "profile")
+    data = client.post("/api/discover/stop").json()
+    assert data == {"success": True, "kind": "profile"}
+    assert not asyncio.run(state.get_setting("discovery_paused"))
+    assert asyncio.run(state.get_setting(PROFILE_STOP))
+
+
+def test_stop_on_a_search_pauses_it_and_its_reading(client, monkeypatch):
+    import sellbird.dashboard as dash
+    from sellbird.collectors.profile import PROFILE_STOP
+
+    state = StateManager(str(client.db_path))
+    asyncio.run(state.init_db())
+    monkeypatch.setattr(dash, "_discovery_kind", "discover")
+    assert client.post("/api/discover/stop").json()["success"]
+    assert asyncio.run(state.get_setting("discovery_paused"))
+    assert asyncio.run(state.get_setting(PROFILE_STOP))

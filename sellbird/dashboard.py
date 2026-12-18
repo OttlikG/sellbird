@@ -3791,7 +3791,7 @@ async def get_activity():
 
 _discovery_task: asyncio.Task | None = None
 _discovery_report: dict | None = None
-_discovery_kind = "discover"   # or "profile": reading sites has no stop switch
+_discovery_kind = "discover"   # or "profile": a run that only reads sites
 
 
 def _discovery_queries(body: dict, config):
@@ -3906,6 +3906,9 @@ async def start_discovery(request: Request):
             try:
                 # Discovery chains straight into profiling: reading the sites
                 # is free, and it is what makes the results worth anything.
+                from sellbird.collectors.profile import profile_stop_requested
+
+                started = time.time()
                 result = await run_prospecting(state, config, provider, queries,
                                                max_spend=max_spend,
                                                name=str(body.get("name") or ""))
@@ -3915,6 +3918,9 @@ async def start_discovery(request: Request):
                     "profile_observations": result.profile_observations,
                     "errors": result.errors,
                 }
+                if (not _discovery_report.get("stopped")
+                        and await profile_stop_requested(state, started)):
+                    _discovery_report["stopped"] = "stopped from dashboard"
             except Exception as exc:
                 logger.exception("discovery run failed")
                 _discovery_report = {"errors": [str(exc)], "stopped": "failed"}
@@ -3954,12 +3960,17 @@ async def start_profile():
                     config = load_config()
                 except Exception:
                     config = None   # still profiles; no role is singled out
+                from sellbird.collectors.profile import profile_stop_requested
+
+                started = time.time()
                 companies, observations, _ = await run_profile_stage(
-                    state, limit=200, config=config)
+                    state, limit=200, config=config, started=started)
                 _discovery_report = {
                     "profiled_companies": companies,
                     "profile_observations": observations,
                 }
+                if await profile_stop_requested(state, started):
+                    _discovery_report["stopped"] = "stopped from dashboard"
             except Exception as exc:
                 logger.exception("profile run failed")
                 _discovery_report = {"errors": [str(exc)], "stopped": "failed"}
@@ -3975,12 +3986,22 @@ async def start_profile():
 
 @app.post("/api/discover/stop")
 async def stop_discovery():
-    """Kill switch. Read between batches, so an in-flight run stops cleanly."""
+    """Kill switch. Read between batches, so an in-flight run stops cleanly.
+
+    A search stops after the query it is on, and does not go on to read the
+    sites; reading sites stops after the site it is on. Stopping a run that
+    only reads sites leaves the search switch alone, so scheduled discovery
+    is not paused by it.
+    """
     try:
+        from sellbird.collectors.profile import request_profile_stop
+
         state = _state()
         await state.init_db()
-        await state.set_setting("discovery_paused", "stopped from dashboard")
-        return {"success": True}
+        if _discovery_kind != "profile":
+            await state.set_setting("discovery_paused", "stopped from dashboard")
+        await request_profile_stop(state)
+        return {"success": True, "kind": _discovery_kind}
     except Exception as e:
         return JSONResponse({"success": False, "message": str(e)}, status_code=500)
 

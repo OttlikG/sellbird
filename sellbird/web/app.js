@@ -1267,6 +1267,8 @@ async function setSignals(codes, status) {
 
 let _provider = null;
 let _discoverPoll = null;
+let _discoverKind = '';     // what is running: 'discover', 'profile' or ''
+let _discoverStopping = false;   // Stop pressed, run not over yet
 
 async function loadDiscoverProviders() {
   fillRecommended('discover-recommended', ['businesses', 'people']);
@@ -1298,9 +1300,14 @@ async function loadDiscoverProviders() {
   }).join('') + '</div>';
 
   const running = data.running;
-  // Reading sites can't be stopped part-way; only a discovery run can.
-  document.getElementById('disc-stop').style.display = running && data.running_kind !== 'profile' ? '' : 'none';
-  renderProfileCard(data.unprofiled || 0, running);
+  _discoverKind = running ? data.running_kind : '';
+  if (!running) _discoverStopping = false;
+  // Both kinds stop: a search after the current query, site reading after the current site.
+  const stopBtn = document.getElementById('disc-stop');
+  stopBtn.style.display = running ? '' : 'none';
+  stopBtn.disabled = _discoverStopping;
+  stopBtn.textContent = _discoverStopping ? 'Stopping…' : 'Stop';
+  renderProfileCard(data.unprofiled || 0, running, running && data.running_kind === 'profile');
   if (running && !_discoverPoll) {
     _discoverPoll = setInterval(loadDiscoverProviders, 4000);
   } else if (!running && _discoverPoll) {
@@ -1388,16 +1395,21 @@ async function runDiscovery() {
   loadDiscoverProviders();
 }
 
-async function stopDiscovery() {
+async function stopDiscovery(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Stopping…'; }
   const data = await api('/api/discover/stop', {method: 'POST'});
-  showToast(data && data.success ? 'Stopping after the current query.'
-                                 : failMsg(data, 'Could not stop.'), data && data.success ? 'success' : 'error');
+  _discoverStopping = !!(data && data.success);
+  const stopping = data && data.kind === 'profile' ? 'Stopping after the current site.'
+                                                   : 'Stopping after the current query.';
+  showToast(data && data.success ? stopping : failMsg(data, 'Could not stop.'),
+            data && data.success ? 'success' : 'error');
   loadDiscoverProviders();
 }
 
 // Companies found but not looked at: reading their sites is free and
-// model-free, and it is what makes an email specific.
-function renderProfileCard(pending, running) {
+// model-free, and it is what makes an email specific. While they are being
+// read, the card's button stops the reading instead.
+function renderProfileCard(pending, running, reading) {
   const el = document.getElementById('discover-profile');
   if (!el) return;
   if (!pending) { el.innerHTML = ''; return; }
@@ -1405,8 +1417,11 @@ function renderProfileCard(pending, running) {
     '<div class="grow"><p class="t">' + pending + ' compan' + (pending === 1 ? 'y' : 'ies') +
     ' not looked at yet</p><p class="s">Free, no account needed. Sellbird reads each site for ' +
     'who their agency is, what they are missing, and whether they run ads. Up to 200 per run.</p></div>' +
-    '<button class="btn btn-primary btn-sm rowbtn" onclick="runProfile(this)"' + (running ? ' disabled' : '') + '>' +
-    (running ? 'Busy…' : 'Read their sites') + '</button></div></div>';
+    (reading
+      ? '<button class="btn btn-danger btn-sm rowbtn" onclick="stopDiscovery(this)"' +
+        (_discoverStopping ? ' disabled>Stopping…' : '>Stop') + '</button>'
+      : '<button class="btn btn-primary btn-sm rowbtn" onclick="runProfile(this)"' + (running ? ' disabled' : '') + '>' +
+        (running ? 'Busy…' : 'Read their sites') + '</button>') + '</div></div>';
 }
 
 async function runProfile(btn) {

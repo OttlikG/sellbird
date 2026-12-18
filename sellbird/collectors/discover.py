@@ -119,6 +119,69 @@ JUNK_NAME_PATTERNS = tuple(re.compile(p, re.I) for p in (
 ))
 
 
+# ── Job sites (the hiring searches) ──────────────────────────────────
+# A search for '"frontend engineer" careers London' is answered mostly by job
+# boards, aggregators and recruiters, and a hit there names the site, never the
+# company that is hiring. These are filtered only on the hiring searches: a
+# recruiter can be somebody's prospect, but it is never the employer a careers
+# hit is looking for. Patterns again, not a list: new aggregators appear weekly.
+JOB_SITE_DOMAIN_PATTERNS = tuple(re.compile(p, re.I) for p in (
+    # named for the job: a board, an aggregator or an agency. Not in the
+    # top-level domain: acme.careers and acme.jobs are the employer's own.
+    r"(jobs|career|recruit|hiring|vacanc|vacatur|stellen|empleo|emploi|emprego|trabajo|staffing"
+    r"|headhunt|indeed|job-?board)(?![a-z]*$)",
+    r"(^|\.)(job|hire)[a-z0-9-]*\.",          # jobsite.example, hirenow.example
+    r"[a-z0-9-]job\.[a-z.]+$",                # geekjob.example
+    # the big boards, aggregators and agencies whose name doesn't say so
+    r"(^|\.)(jooble|simplyhired|himalayas|workingnomads|weworkremotely|remoteok|remotive)\.",
+    r"(^|\.)(wearedevelopers|bebee|uplers|vanhack|hackajob|otta|welcometothejungle|builtin)\.",
+    r"(^|\.)(jobgether|remoterocketship|infojobs|stepstone|monster|totaljobs|reed|cwjobs|seek)\.",
+    r"(^|\.)(cybercoders|roberthalf|manpower|adecco|randstad|hays|michaelpage|robertwalters|kforce)\.",
+    r"(^|\.)(relocate\.me|arc\.dev|dice\.com|levels\.fyi|justjoin\.it|nofluffjobs\.com)$",
+    # boards that list many companies' jobs (a VC's portfolio, a community)
+    r"(^|\.)(getro|consider)\.com$",
+    r"(^|\.)grnh\.se$",                       # Greenhouse's link shortener
+    r"^applicants?\.",                         # a staffing firm's applicant portal
+    r"^talents?\.",                            # talents.acme.example: a board on a side site
+    # template and staging sites are never the employer
+    r"\.webflow\.io$",
+))
+
+# A search-results or listing page rather than one company's own posting.
+JOB_SITE_URL_PATTERNS = tuple(re.compile(p, re.I) for p in (
+    r"/companies/[^/]+/jobs/",                # many companies' board
+    r"[?&](q|query|search|keywords?)=",       # a search
+    r"/jobs\?",                               # a filtered list of jobs
+    r"/(remote-)?jobs/(q-|search|category|countries|location)",
+    r"[?&]job(_?id)?=|/view_?job\b",          # one posting of many on a board
+    r"/jobs/view/",
+    r"/(list|explore)/jobs?/",
+    # the listing paths of boards in other languages
+    r"/(vacatures?|vakansii|stellenangebote?|offres?-d-emploi|ofertas-de-empleo|emprego|allasok)/",
+))
+
+# Page titles that describe a list of jobs, not a company.
+JOB_SITE_TITLE_PATTERNS = tuple(re.compile(p, re.I) for p in (
+    r"\bjobs?\s+(in|near)\b",                 # "Frontend Developer Jobs in Ireland"
+    r"\bjobs?\s+(vacancies|openings|offers|search|board)\b",
+    r"\bvacancies\b",
+    r"^\s*[\d,.]+\+?\s.*\bjobs\b",            # "240+ Remote Next.js Jobs"
+    r"\bjobs\b.*\b(19|20)\d\d\b",             # "Next.js Jobs, December 2026"
+    r"\bremote\b.*\bjobs\b",
+))
+
+
+def is_job_site(domain: str, title: str = "", url: str = "") -> bool:
+    """True when a hiring search's hit is a job board, an aggregator or a
+    recruiter rather than the company that is hiring. ``domain`` is the host
+    after company_host (careers.acme.com is already acme.com)."""
+    if domain and any(p.search(domain) for p in JOB_SITE_DOMAIN_PATTERNS):
+        return True
+    if url and any(p.search(url) for p in JOB_SITE_URL_PATTERNS):
+        return True
+    return bool(title) and any(p.search(title) for p in JOB_SITE_TITLE_PATTERNS)
+
+
 def normalize_domain(url_or_domain: str) -> str:
     """A bare, lowercase, www-less hostname — the entity-resolution key.
 
@@ -1935,13 +1998,15 @@ async def run_discovery(
                     report.errors.append(f"{query.keyword()}: {provider.last_error}")
                 report.found += len(found)
                 batch = []
+                careers_hits = PRESETS.get(query.preset, {}).get("careers_hits")
                 for biz in found:
-                    if (PRESETS.get(query.preset, {}).get("careers_hits")
-                            and biz.domain and not is_junk(biz.domain)):
+                    if careers_hits and biz.domain and not is_junk(biz.domain):
                         # Judged on the host as found first: jobs.lever.co
                         # stripped would be lever.co, a vendor, not junk.
                         biz.domain = company_host(biz.domain)
-                    if is_junk(biz.domain, biz.raw_title or biz.name):
+                    if is_junk(biz.domain, biz.raw_title or biz.name) or (
+                            careers_hits and is_job_site(biz.domain, biz.raw_title or biz.name,
+                                                         biz.source_url)):
                         report.junk += 1
                         seen_as = biz.domain or " ".join((biz.raw_title or biz.name or "").split())[:60]
                         if seen_as and (seen_as in report.junk_seen

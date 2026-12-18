@@ -14,6 +14,7 @@ import logging
 from html import unescape as html_unescape
 import random
 import re
+import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote, urljoin, urlparse
@@ -895,6 +896,29 @@ def _page_title(html: str) -> str:
     return html_unescape(re.sub(r"(?s)<[^>]+>", " ", " ".join(parts))).lower()
 
 
+# Stop for site reading. It holds the time Stop was pressed, not a flag: a run
+# stops when the press came after the run began, so every run going at the
+# time stops (the dashboard's and the heartbeat's), and an old press never
+# blocks the next run. Nothing has to clear it.
+PROFILE_STOP = "profile_stop"
+
+
+async def request_profile_stop(state) -> None:
+    """Stop every site-reading run that is going, after the site it is on."""
+    await state.set_setting(PROFILE_STOP, repr(time.time()))
+
+
+async def profile_stop_requested(state, started: float) -> bool:
+    """Whether Stop was pressed since ``started`` (a ``time.time()``)."""
+    if state is None:
+        return False
+    try:
+        pressed = float(await state.get_setting(PROFILE_STOP) or 0)
+    except (TypeError, ValueError):
+        return False
+    return pressed >= started
+
+
 class ProfileCollector:
     """Fetches a business's public pages and emits observations.
 
@@ -914,6 +938,12 @@ class ProfileCollector:
         # Hosts that answered with a bot challenge (SiteGround's 202,
         # Cloudflare's "Just a moment...") rather than a page.
         self.challenged: set[str] = set()
+        # When the run began, for the Stop switch; None means when run() starts.
+        # A discovery run that goes on to read sites passes its own start, so a
+        # Stop pressed during discovery stops the reading too.
+        self.started: float | None = None
+        self.checked = 0       # sites looked at by run(), reachable or not
+        self.stopped = ""      # why run() ended early, if it did
 
     def wants(self, code: str) -> bool:
         return code in self.confirmed
@@ -1421,10 +1451,17 @@ class ProfileCollector:
         long run that dies must not take them with it.
         """
         total = 0
+        started = self.started if self.started is not None else time.time()
         for company in companies:
             domain = (company.get("domain") or "").strip()
             if not domain:
                 continue
+            # Read before each site, so Stop takes effect after the current one.
+            if await profile_stop_requested(self.state, started):
+                self.stopped = "stopped"
+                logger.info(f"profile: stopped after {self.checked} site(s)")
+                break
+            self.checked += 1
             try:
                 obs = await self.profile_company(company["id"], domain)
             except Exception as e:
@@ -1443,12 +1480,16 @@ class ProfileCollector:
         return total
 
 
-async def profile_companies(state, companies: list[dict], config=None) -> tuple[int, str]:
+async def profile_companies(state, companies: list[dict], config=None,
+                            started: float | None = None,
+                            outcome: dict | None = None) -> tuple[int, str]:
     """Convenience entry point: opens a run, profiles, closes the run.
 
     ``config`` supplies the roles that count as hiring intent
     (``icp.hiring_signals``, else ``icp.titles``); without it a job board
-    still gives OPEN_ROLES, but no role is singled out.
+    still gives OPEN_ROLES, but no role is singled out. ``started`` is when
+    the run began, for Stop (now, if not given). ``outcome``, if given, gets
+    ``checked`` (sites looked at) and ``stopped`` (why it ended early, or "").
     """
     from sellbird.signals import seed_signal_catalog
     await seed_signal_catalog(state)
@@ -1463,7 +1504,10 @@ async def profile_companies(state, companies: list[dict], config=None) -> tuple[
     try:
         keywords = role_keywords(getattr(config, "icp", None))
         async with ProfileCollector(state, confirmed, role_keywords=keywords) as collector:
+            collector.started = started
             n = await collector.run(companies, run_id=run_id)
+        if outcome is not None:
+            outcome.update(checked=collector.checked, stopped=collector.stopped)
         await state.finish_run(run_id, records=n, cost_usd=0.0)
         return n, run_id
     except Exception as e:

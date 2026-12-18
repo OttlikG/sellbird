@@ -287,3 +287,29 @@ async def test_exclusions_also_read_the_value(state):
 
     # Only A actually lacks booking, so excluding it leaves B.
     assert await state.cohort(["NO_SCHEMA_MARKUP"], exclude=["NO_ONLINE_BOOKING"]) == [b]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_pressed_during_the_search_also_stops_the_reading(
+        state, config, chain, monkeypatch):
+    """Discovery and reading are one run from the user's side: the reading
+    is handed the time the search began, so a Stop pressed during the search
+    counts for it too."""
+    from sellbird.collectors.profile import profile_stop_requested, request_profile_stop
+
+    chain([])
+    seen = {}
+
+    class PressesStop(FakeDiscovery):
+        async def fetch(self, client, env, query):
+            await request_profile_stop(state)
+            return [D.Business(name="Alpha", domain="alpha.example", provider="fake")]
+
+    async def fake_profile(state, companies, started=None, **_):
+        seen["stop_counts"] = await profile_stop_requested(state, started)
+        return 0, "run-x"
+
+    monkeypatch.setitem(D.PROVIDERS, "fake", PressesStop([]))
+    monkeypatch.setattr("sellbird.collectors.profile.profile_companies", fake_profile)
+    await P.run_prospecting(state, config, "fake", [D.DiscoveryQuery(term="roofer")])
+    assert seen["stop_counts"] is True
