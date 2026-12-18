@@ -667,13 +667,17 @@ def test_the_hiring_preset_excludes_other_ats_hosts():
 def test_the_hungarian_hiring_preset_searches_google_hungary_in_hungarian():
     cfg = _config(industries=("fintech", "e-kereskedelem"), hiring=("fejlesztő", "szoftverfejlesztő"))
     queries = build_queries(cfg, preset="hiring_hu")
-    assert len(queries) == 2 * 2 * 2            # roles x industries x (careers, project) searches
+    # By role only: careers pages rarely name their industry, and adding one
+    # left the searches nearly empty. Two searches per role, not per industry.
+    assert len(queries) == 2 * 2                # roles x (careers, project) searches
+    assert not any("fintech" in q.term or "e-kereskedelem" in q.term for q in queries)
     assert all(q.country == "HU" and q.language == "hu" and q.location == "" for q in queries)
     assert sum("karrier" in q.term for q in queries) == len(queries)
     assert sum("projekt OR szerződéses" in q.term for q in queries) == len(queries) // 2
     for q in queries:
         # Recruiters and job boards name "Partnerünk", never the company.
-        for site in ("bluebird.hu", "hays.hu", "profession.hu", "cvonline.hu", "linkedin.com"):
+        for site in ("bluebird.hu", "hays.hu", "profession.hu", "cvonline.hu", "linkedin.com",
+                     "facebook.com"):
             assert f"-site:{site}" in q.term
         assert len(q.term.split()) <= 32         # Google reads only the first 32 words
     assert preset_problem("hiring_hu", "dataforseo_serp", config=cfg) is None
@@ -687,12 +691,36 @@ def test_other_searches_stay_on_google_us_in_english():
 
 
 def test_industries_can_be_given_for_one_run():
-    cfg = _config(industries=("dentist",), hiring=("fejlesztő",))
-    terms = [q.term for q in build_queries(cfg, preset="hiring_hu", industries=["bank", " ", "logisztika"])]
-    assert len(terms) == 4 and not any("dentist" in t for t in terms)
-    assert sum(" bank " in t for t in terms) == 2 and sum(" logisztika " in t for t in terms) == 2
+    cfg = _config(industries=("dentist",), hiring=("SDR",))
+    terms = [q.term for q in build_queries(cfg, preset="hiring", industries=["bank", " ", "logisztika"])]
+    assert len(terms) == 2 and not any("dentist" in t for t in terms)
+    assert sum(" bank " in t for t in terms) == 1 and sum(" logisztika " in t for t in terms) == 1
     assert cfg.icp.industries == ["dentist"]     # the ICP itself is untouched
-    assert build_queries(cfg, preset="hiring_hu", industries=[])[0].term.count("dentist") == 1
+    assert build_queries(cfg, preset="hiring", industries=[])[0].term.count("dentist") == 1
+    # A preset that searches by role only runs each search once, whatever the industries.
+    assert len(build_queries(cfg, preset="hiring_hu", industries=["bank", "logisztika"])) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_run_says_what_it_filtered_as_junk(state, monkeypatch):
+    from sellbird.collectors import discover as D
+
+    class Hits(_OneHit):
+        async def fetch(self, client, env, query):
+            return [Business(name=n, domain=d, raw_title=n, provider="fake")
+                    for d, n in (("facebook.com", "Példa Kft."), ("facebook.com", "Másik Bt."),
+                                 ("youtube.com", "Karrier"), ("", "List of developers in Budapest"),
+                                 ("pelda.hu", "Karrier | Példa Kft."))]
+    monkeypatch.setitem(D.PROVIDERS, "fake", Hits("x"))
+    monkeypatch.setattr("sellbird.config.load_env", lambda: SimpleNamespace(model_dump=lambda: {}),
+                        raising=False)
+    await seed_signal_catalog(state)
+    await state.set_signal_status("FOUND_IN_SERP", "confirmed")
+    cfg = _config(hiring=("fejlesztő",))
+    report = await run_discovery(state, cfg, "fake", build_queries(cfg, preset="hiring_hu")[:1])
+    assert report.junk == 4 and report.new_companies == 1
+    assert report.as_dict()["junk_seen"] == [("facebook.com", 2), ("List of developers in Budapest", 1),
+                                             ("youtube.com", 1)]
 
 
 def test_a_hungarian_search_asks_each_provider_for_google_hungary():

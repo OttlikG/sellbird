@@ -1544,6 +1544,11 @@ def _dfs_items(payload: dict) -> list[dict]:
 # ── The run ───────────────────────────────────────────────────────────
 
 
+# How many distinct filtered sites a run remembers, and how many it reports.
+JUNK_KEPT = 200
+JUNK_SHOWN = 15
+
+
 @dataclass
 class DiscoveryReport:
     """What a run did — the honest version, including what it skipped."""
@@ -1556,6 +1561,9 @@ class DiscoveryReport:
     actual_cost: float = 0.0
     found: int = 0
     junk: int = 0
+    # What was filtered as junk, by site (or title when there is no site),
+    # with how often: a run that keeps nothing has to say what it threw away.
+    junk_seen: dict[str, int] = field(default_factory=dict)
     # Counted apart from `junk` on purpose: junk is a judgement about whether
     # a result is a business at all, this is a company the operator has
     # forbidden. Folding them together would hide a do-not-contact list that
@@ -1576,6 +1584,7 @@ class DiscoveryReport:
             "estimated_cost": round(self.estimated_cost, 4),
             "actual_cost": round(self.actual_cost, 4),
             "found": self.found, "junk": self.junk,
+            "junk_seen": sorted(self.junk_seen.items(), key=lambda kv: (-kv[1], kv[0]))[:JUNK_SHOWN],
             "excluded": self.excluded,
             "new_companies": self.new_companies,
             "known_companies": self.known_companies,
@@ -1592,7 +1601,7 @@ _HU_JOB_SITES = (
     "-site:profession.hu -site:cvonline.hu -site:jobline.hu -site:imunka.hu "
     "-site:workania.hu -site:nofluffjobs.com -site:bluebird.hu -site:hays.hu "
     "-site:randstad.hu -site:adecco.hu -site:grafton.hu -site:trenkwalder.com "
-    "-site:linkedin.com -site:indeed.com -site:glassdoor.com")
+    "-site:linkedin.com -site:indeed.com -site:glassdoor.com -site:facebook.com")
 
 # Built-in searches beyond "your ICP". Each says how to turn an industry into
 # a search, and which kind of provider can run it. "careers_hits": a hit is a
@@ -1633,12 +1642,14 @@ PRESETS = {
     # job boards are left out; a company that needs people for a project
     # shows it on its own site. The second search asks for project or
     # contract wording. Write hiring_signals in Hungarian ("fejlesztő").
+    # No industry word: careers pages rarely name their industry, and with
+    # one each search came back nearly empty. Searches are per role only.
     "hiring_hu": {
         "label": "Hungarian companies hiring for your roles",
         "kinds": ("serp",),
         "terms": (
-            '"{role}" (karrier OR "munkatársat keresünk") {industry} ' + _HU_JOB_SITES,
-            '"{role}" {industry} (projekt OR szerződéses OR B2B) karrier ' + _HU_JOB_SITES,
+            '"{role}" (karrier OR "munkatársat keresünk") ' + _HU_JOB_SITES,
+            '"{role}" (projekt OR szerződéses OR B2B) karrier ' + _HU_JOB_SITES,
         ),
         "local": False,
         "careers_hits": True,
@@ -1738,8 +1749,10 @@ def build_queries(config, cities: list[str] | None = None,
         since = (date.today() - timedelta(days=FUNDING_LOOKBACK_DAYS)).isoformat()
         from sellbird.collectors.ats import role_keywords
         roles = role_keywords(icp) if any("{role}" in tpl for tpl in templates) else [""]
-        terms = [tpl.format(industry=t, role=r, since=since)
-                 for r in roles for t in terms for tpl in templates]
+        # A template without {industry} gives the same search for every
+        # industry: run it once.
+        terms = list(dict.fromkeys(tpl.format(industry=t, role=r, since=since)
+                                   for r in roles for t in terms for tpl in templates))
         places = cities if cities is not None else ([""] if not spec["local"] else list(icp.geography) or [""])
     else:
         # "roofing contractor" is one way to search for a roofer. Each
@@ -1888,6 +1901,10 @@ async def run_discovery(
                         biz.domain = company_host(biz.domain)
                     if is_junk(biz.domain, biz.raw_title or biz.name):
                         report.junk += 1
+                        seen_as = biz.domain or " ".join((biz.raw_title or biz.name or "").split())[:60]
+                        if seen_as and (seen_as in report.junk_seen
+                                        or len(report.junk_seen) < JUNK_KEPT):
+                            report.junk_seen[seen_as] = report.junk_seen.get(seen_as, 0) + 1
                         continue
                     # Before the upsert, so a forbidden company never becomes a
                     # row and never reaches profiling. Checking it at send time

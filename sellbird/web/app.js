@@ -1455,6 +1455,10 @@ function renderDiscoverResult(report, running) {
     '</div>' +
     (report.stopped ? '<div class="test-result error" style="margin-top:14px">' +
       'Stopped early: ' + escHtml(report.stopped) + '</div>' : '') +
+    ((report.junk_seen || []).length
+      ? '<p class="check-help" style="margin-top:10px">Filtered as junk: ' +
+        escHtml(report.junk_seen.map(([site, n]) => site + ' (' + n + ')').join(', ')) + '</p>'
+      : '') +
     ((report.errors || []).length
       ? '<div class="card" style="margin-top:14px"><h2>Problems</h2>' +
         (report.errors || []).slice(0, 8).map(e =>

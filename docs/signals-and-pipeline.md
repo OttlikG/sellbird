@@ -117,11 +117,16 @@ to and records the role; the search hit alone records nothing.
 **Hiring in Hungary?** `--preset hiring_hu` (*Hungarian companies hiring for
 your roles*) runs the same search on Google Hungary, in Hungarian: companies'
 own *karrier* pages, plus a second search for project or contract wording
-(*projekt*, *szerződéses*, *B2B*). Hungarian job boards and recruiters (Bluebird,
-Hays, Randstad and others) are left out: their ads name "Partnerünk" or "our
-client", never the company. Write `icp.hiring_signals` in Hungarian
-(*fejlesztő*, *szoftverfejlesztő*). `--industries "fintech;bank;logisztika"`
-searches other industries for that run without touching `icp.industries`.
+(*projekt*, *szerződéses*, *B2B*). It searches by role only, two searches per
+role: careers pages rarely name their industry, and adding one left the
+searches nearly empty. Hungarian job boards, recruiters (Bluebird, Hays,
+Randstad and others) and Facebook are left out: the ads name "Partnerünk" or
+"our client", never the company. Write `icp.hiring_signals` in Hungarian
+(*fejlesztő*, *szoftverfejlesztő*); a bare "IT" mostly finds noise.
+
+For any preset that does use industries, `--industries "fintech;bank"` searches
+other industries for that run without touching `icp.industries`. Every run
+lists the sites it filtered out as junk, so a run that keeps nothing says why.
 
 Cities geocode themselves (cached forever, one lookup each). Directories, aggregators and institutions are filtered by pattern, not a blocklist — `en.wikipedia.org` and `biz.yelp.com` never make it in.
 

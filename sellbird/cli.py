@@ -713,6 +713,8 @@ def cmd_discover(args):
         print(f"    {r.get('new_companies', 0)} new companies, "
               f"{r.get('known_companies', 0)} already known")
         print(f"    {r.get('junk', 0)} filtered out as directories/aggregators")
+        if r.get("junk_seen"):
+            print("      " + ", ".join(f"{site} ({n})" for site, n in r["junk_seen"]))
         # Only when it happened: a "0 skipped" line every run teaches people to
         # stop reading the block, and this is the line worth noticing.
         if r.get("excluded"):
@@ -1461,8 +1463,8 @@ def main():
                           "yc: startups whose own site says they're YC-backed; "
                           "hiring: companies whose own careers pages list one of "
                           "your hiring_signals roles (else ICP titles); "
-                          "hiring_hu: the same on Google Hungary, in Hungarian "
-                          "(karrier pages, project and contract wording; job boards "
+                          "hiring_hu: the same on Google Hungary, in Hungarian, by role "
+                          "only (karrier pages, project and contract wording; job boards "
                           "and recruiters left out); "
                           "accelerator: ones backed by Techstars, Antler, EF, SPC, 500 Global, "
                           "Neo, AI Grant, a16z speedrun or Plug and Play; "
