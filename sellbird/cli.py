@@ -705,6 +705,7 @@ def cmd_discover(args):
         result = await run_prospecting(
             state, config, args.provider, queries,
             max_spend=args.max_spend, profile=not args.no_profile,
+            name=getattr(args, "name", "") or "",
         )
         r = result.discover or {}
         ran = r.get("queries_ran", 0)
@@ -1451,6 +1452,9 @@ def main():
     sub.add_argument("--industries", default="",
                      help='Semicolon-separated industries for this run only, e.g. '
                           '"fintech;bank;logisztika" (default: icp.industries)')
+    sub.add_argument("--name", default="",
+                     help='Your name for this search, e.g. "Dev hiring, Hungary". The '
+                          'Companies place lists its companies under it (rename it there)')
     sub.add_argument("--depth", type=int, default=30,
                      help="SERP depth (default: 30 — depth 100 costs 10x since Sept 2025)")
     sub.add_argument("--limit", type=int, default=100,

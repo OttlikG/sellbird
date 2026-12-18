@@ -751,6 +751,33 @@ def test_a_hungarian_search_asks_each_provider_for_google_hungary():
     assert "gl" not in sent[-1] and "hl" not in sent[-1]
 
 
+def test_a_serper_redirect_result_is_read_as_the_site_it_shows():
+    """On Google Hungary, Serper gives many links as google.com/goto redirects."""
+    import asyncio
+
+    from sellbird.collectors.discover import Serper, serper_result_url
+    goto = "https://www.google.com/goto?url=CAESWgHEIkXXyMNjtRG7"
+    items = [
+        {"title": "Karrier - Példa Kft.", "link": goto, "displayedLink": "https://www.pelda.hu › karrier",
+         "position": 1},
+        # A social or forum post: what it shows is not a site.
+        {"title": "Fejlesztő munkatársat keresünk", "link": goto + "x",
+         "displayedLink": "5 felhasználónak tetszik  ·  1 évvel ezelőtt", "position": 2},
+        {"title": "Állások", "link": "https://karrier.masik.example/allasok", "position": 3},
+    ]
+    assert serper_result_url(items[0]) == "https://www.pelda.hu"
+    assert serper_result_url(items[1]) == ""
+    assert serper_result_url(items[2]) == "https://karrier.masik.example/allasok"
+    assert serper_result_url({"link": "https://www.google.hu/url?q=x", "displayedLink": ""}) == ""
+
+    class Client:
+        async def post(self, url, headers=None, json=None):
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"organic": items})
+    found = asyncio.run(Serper().fetch(Client(), {"serper_api_key": "k"}, DiscoveryQuery(term="x")))
+    assert [b.domain for b in found] == ["pelda.hu", "karrier.masik.example"]
+    assert found[0].website == "https://www.pelda.hu"
+
+
 @pytest.mark.asyncio
 async def test_a_karrier_subdomain_hit_is_recorded_as_the_company(state, monkeypatch):
     from sellbird.collectors import discover as D

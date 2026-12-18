@@ -128,6 +128,15 @@ For any preset that does use industries, `--industries "fintech;bank"` searches
 other industries for that run without touching `icp.industries`. Every run
 lists the sites it filtered out as junk, so a run that keeps nothing says why.
 
+**Each search is its own list.** People → Companies shows every search in its
+own section, newest first and best fit first inside it, with what it found new
+and what an earlier search had already found (that company is listed under
+both). Name a search as you start it (`--name "Dev hiring, Hungary"`, or *Name
+this search* on Find businesses) or rename it there later; unnamed, it's called
+by its preset or provider. Companies Sellbird found on its own while prospecting,
+and ones you imported, have their own sections. *All companies* is the single
+list, best fit first.
+
 Cities geocode themselves (cached forever, one lookup each). Directories, aggregators and institutions are filtered by pattern, not a blocklist — `en.wikipedia.org` and `biz.yelp.com` never make it in.
 
 > **Depth 20–30, not 100.** Google removed 100-results-per-page in September 2025, so depth 100 is now billed as ten pages nearly everywhere. Below rank 30 it is mostly directories anyway.

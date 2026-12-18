@@ -679,6 +679,24 @@ MIGRATIONS: list[str] = [
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
+    # ── v24: which companies each search found ──
+    # One row per (discovery run, company) it returned, whether new to
+    # Sellbird then (is_new) or already known. The Companies place groups by
+    # it. Kept here, not read back from observations, because a run records
+    # observations only for confirmed signals. Earlier runs are filled in from
+    # the observations they did record.
+    """
+    CREATE TABLE IF NOT EXISTS run_companies (run_id TEXT NOT NULL, company_id TEXT NOT NULL,
+      is_new INTEGER DEFAULT 0, PRIMARY KEY (run_id, company_id));
+    CREATE INDEX IF NOT EXISTS idx_run_companies_company ON run_companies(company_id);
+    INSERT OR IGNORE INTO run_companies (run_id, company_id, is_new)
+      SELECT o.run_id, o.company_id, MAX(c.created_at >= r.started_at)
+      FROM observations o
+      JOIN runs r ON r.id = o.run_id AND r.stage = 'discover'
+      JOIN companies c ON c.id = o.company_id
+      WHERE o.company_id IS NOT NULL AND o.company_id <> ''
+      GROUP BY o.run_id, o.company_id;
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.
@@ -3028,6 +3046,77 @@ class StateManager:
                 "SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (int(limit),)
             ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
+
+    # ── Searches: a discovery run and the companies it found ──
+
+    async def add_run_companies(self, run_id: str, members) -> None:
+        """Record that a search found these companies: (company_id, is_new)
+        pairs. A company it found twice stays new if either time was."""
+        rows = [(run_id, company_id, 1 if is_new else 0)
+                for company_id, is_new in members if company_id]
+        if not run_id or not rows:
+            return
+        async with self._connect() as db:
+            await db.executemany(
+                "INSERT INTO run_companies (run_id, company_id, is_new) VALUES (?, ?, ?) "
+                "ON CONFLICT(run_id, company_id) DO UPDATE SET is_new = MAX(is_new, excluded.is_new)",
+                rows)
+            await db.commit()
+
+    async def name_run(self, run_id: str, name: str) -> bool:
+        """Give a search your own name; "" goes back to the one Sellbird
+        made up. False when there is no such search."""
+        name = " ".join(str(name or "").split())[:120]
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT params_json FROM runs WHERE id = ? AND stage = 'discover'", (run_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return False
+            try:
+                params = json.loads(row["params_json"] or "{}")
+            except (json.JSONDecodeError, TypeError):
+                params = {}
+            if not isinstance(params, dict):
+                params = {}
+            params["name"] = name
+            await db.execute("UPDATE runs SET params_json = ? WHERE id = ?",
+                             (json.dumps(params), run_id))
+            await db.commit()
+        return True
+
+    async def discovery_searches(self, limit: int = 100) -> list[dict]:
+        """Every search, newest first, each with its params and the
+        companies it found: [{"id", "provider", ..., "params": {...},
+        "companies": [{"id", "is_new"}]}]."""
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT id, provider, status, records, cost_usd, params_json, error, "
+                "started_at, ended_at FROM runs WHERE stage = 'discover' "
+                "ORDER BY started_at DESC, rowid DESC LIMIT ?", (int(limit),)
+            ) as cursor:
+                runs = [dict(r) for r in await cursor.fetchall()]
+            found: dict[str, list[dict]] = {r["id"]: [] for r in runs}
+            if runs:
+                marks = ",".join("?" * len(runs))
+                async with db.execute(
+                    f"SELECT run_id, company_id, is_new FROM run_companies WHERE run_id IN ({marks})",
+                    list(found),
+                ) as cursor:
+                    for row in await cursor.fetchall():
+                        found[row["run_id"]].append(
+                            {"id": row["company_id"], "is_new": bool(row["is_new"])})
+        for run in runs:
+            try:
+                params = json.loads(run.pop("params_json") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                params = {}
+            run["params"] = params if isinstance(params, dict) else {}
+            run["companies"] = found[run["id"]]
+        return runs
 
     # ── Settings (operational flags: kill switch, counters) ──
 

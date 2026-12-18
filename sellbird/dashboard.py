@@ -993,6 +993,75 @@ async def get_companies():
     return rows[:COMPANIES_TAB_LIMIT]
 
 
+@app.get("/api/companies/searches")
+async def get_company_searches():
+    """Companies grouped by the search that found them, newest search first.
+
+    A company two searches found is listed under both, marked as found
+    earlier (``is_new`` false) under the later one. Companies no recorded
+    search found follow, grouped by where they came from. The companies
+    themselves (fit, status...) come from /api/companies; this names ids."""
+    from sellbird.collectors.discover import PROVIDERS
+    state = _state()
+    await state.init_db()
+    groups, linked = [], set()
+    for s in await state.discovery_searches(limit=200):
+        params, provider = s["params"], PROVIDERS.get(s["provider"])
+        provider_label = provider.label if provider else s["provider"]
+        auto = params.get("label") or provider_label
+        where = params.get("places") or []
+        groups.append({
+            "id": s["id"], "kind": "search",
+            "name": params.get("name") or "",
+            "title": params.get("name") or auto,
+            "auto_title": auto,
+            "provider": provider_label,
+            "looked_for": ", ".join(params.get("terms") or []),
+            "where": ", ".join(where),
+            "started_at": s["started_at"], "status": s["status"],
+            "cost": round(float(s["cost_usd"] or 0), 4),
+            "queries": params.get("queries") or 0,
+            "new": sum(1 for c in s["companies"] if c["is_new"]),
+            "known": sum(1 for c in s["companies"] if not c["is_new"]),
+            "companies": s["companies"],
+        })
+        linked.update(c["id"] for c in s["companies"])
+
+    rest: dict[str, dict] = {}
+    titles = {"prospecting": ("Found while prospecting",
+                              "Sellbird found these on its own, between your searches."),
+              "import": ("Imported", "From lists you imported."),
+              "earlier": ("Earlier searches",
+                          "Found before Sellbird kept track of which search found what.")}
+    for row in await query_db("SELECT id, source, created_at FROM companies ORDER BY created_at DESC"):
+        if row["id"] in linked:
+            continue
+        source = row.get("source") or ""
+        kind = ("import" if source.startswith("import")
+                else "earlier" if source.startswith("discover") else "prospecting")
+        title, about = titles[kind]
+        group = rest.setdefault(kind, {
+            "id": kind, "kind": kind, "name": "", "title": title, "auto_title": title,
+            "about": about, "started_at": row["created_at"], "companies": []})
+        group["companies"].append({"id": row["id"], "is_new": True})
+    for group in rest.values():
+        group["new"], group["known"] = len(group["companies"]), 0
+    return {"groups": groups + sorted(rest.values(), key=lambda g: g["started_at"] or "",
+                                      reverse=True)}
+
+
+@app.post("/api/companies/searches/{run_id}/name")
+async def name_company_search(run_id: str, request: Request):
+    """Your name for a search. An empty name goes back to Sellbird's own."""
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    state = _state()
+    await state.init_db()
+    name = str((body or {}).get("name") or "")
+    if not await state.name_run(run_id, name):
+        return JSONResponse({"success": False, "message": "There's no such search."}, status_code=404)
+    return {"success": True, "message": "Renamed." if name.strip() else "Back to its own name."}
+
+
 @app.get("/api/export/companies.csv")
 async def export_companies():
     """The company register: every company, why it fits, why it wasn't contacted."""
@@ -3838,7 +3907,8 @@ async def start_discovery(request: Request):
                 # Discovery chains straight into profiling: reading the sites
                 # is free, and it is what makes the results worth anything.
                 result = await run_prospecting(state, config, provider, queries,
-                                               max_spend=max_spend)
+                                               max_spend=max_spend,
+                                               name=str(body.get("name") or ""))
                 _discovery_report = {
                     **(result.discover or {}),
                     "profiled_companies": result.profiled_companies,

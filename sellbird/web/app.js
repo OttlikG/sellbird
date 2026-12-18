@@ -1333,6 +1333,7 @@ function discoverBody() {
     limit: Number(document.getElementById('disc-limit').value) || 100,
     max_spend: Number(document.getElementById('disc-cap').value) || 1,
     preset: (document.getElementById('disc-preset') || {}).value || '',
+    name: ((document.getElementById('disc-name') || {}).value || '').trim(),
   };
 }
 
@@ -2532,19 +2533,172 @@ async function sendingToggle(action) {
 const COMPANIES_PER_PAGE = 50;
 let _companiesPage = 0;
 
+// Companies by the search that found them (the default), or one list by fit.
+let _companiesView = (() => {
+  try { return localStorage.getItem('sellbird.companiesView') || 'search'; } catch (e) { return 'search'; }
+})();
+let _searchGroups = [];
+const _searchOpen = {};      // group id -> open; the newest search starts open
+const _searchShown = {};     // group id -> how many of its companies are shown
+let _searchRenaming = null;  // the search whose name is being edited
+
 async function loadCompanies() {
   companyDrill = false;
   const el = document.getElementById('companies-list');
-  const data = await api('/api/companies');
+  const [data, searches] = await Promise.all([api('/api/companies'), api('/api/companies/searches')]);
   if (!data) { el.innerHTML = offlineState(); return; }
   _companies = data;
+  _searchGroups = (searches && searches.groups) || [];
   if (!data.length) {
     el.innerHTML = emptyState(icon('companies'), 'No companies yet',
       'Confirm your <b>Signals</b>, then <b>Find businesses</b>, both under Set up. ' +
       'OpenStreetMap is free and needs no account.');
     return;
   }
-  renderCompaniesPage(_companiesPage);
+  renderCompanies();
+}
+
+function renderCompanies() {
+  if (_companiesView === 'all' || !_searchGroups.length) renderCompaniesPage(_companiesPage);
+  else renderCompanySearches();
+}
+
+function setCompaniesView(view) {
+  _companiesView = view;
+  try { localStorage.setItem('sellbird.companiesView', view); } catch (e) { /* private mode */ }
+  renderCompanies();
+}
+
+function companiesViewSwitch() {
+  if (!_searchGroups.length) return '';
+  const b = (view, label) => '<button type="button" class="' + (_companiesView === view ? 'on' : '') +
+    '" aria-pressed="' + (_companiesView === view) + '" onclick="setCompaniesView(\'' + view + '\')">' + label + '</button>';
+  return '<div class="segmented companies-view" role="group" aria-label="Show companies">' +
+    b('search', 'By search') + b('all', 'All companies') + '</div>';
+}
+
+const COMPANY_TABLE_HEAD = '<table class="nowrap"><thead><tr><th>Company</th>' +
+  '<th title="Company fit, 0-100: sector, decision maker, reachability, buying signal. Hover a score for why.">Fit</th>' +
+  '<th title="Hover a status for why the company was or wasn\'t contacted">Status</th>' +
+  '<th>Industry</th><th>Location</th><th class="num">Contacts</th><th>Added</th></tr></thead><tbody>';
+
+// One company's row; i is its place in _companies. note is extra HTML after its name.
+function companyRowHtml(c, i, note) {
+  const website = c.website || (c.domain ? 'https://' + c.domain : '');
+  const domain = safeHref(website)
+    ? '<a href="' + safeHref(website) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">' +
+      escHtml(c.domain || website.replace(/^https?:\/\//i, '')) + '</a>'
+    : escHtml(c.domain);
+  return '<tr class="rowlink">' +
+    '<td><div class="cell-stack"><span class="cell-main"><a class="rowmain" href="#companies" onclick="showCompanyContacts(' + i +
+      ');return false">' + escHtml(c.name || c.domain || 'Unnamed') + '</a>' + (note || '') + '</span>' +
+      '<span class="cell-sub">' + domain + '</span></div></td>' +
+    '<td title="' + escHtml((c.fit_reasons || []).join(' · ')) + '">' +
+      (typeof c.fit === 'number' ? meterHtml(c.fit) : '') + '</td>' +
+    '<td title="' + escHtml(c.register_why || '') + '">' + escHtml(c.register_status || '') + '</td>' +
+    '<td>' + (c.industry ? '<span class="tag">' + escHtml(c.industry) + '</span>' : '') + '</td>' +
+    '<td>' + escHtml(c.location) + '</td>' +
+    '<td class="num">' + (c.contact_count || 0) + '</td>' +
+    '<td class="muted">' + relTime(c.created_at) + '</td></tr>';
+}
+
+// Each search its own section, newest first; inside one, best fit first. A
+// company two searches found is in both, marked in the later one.
+function renderCompanySearches() {
+  const el = document.getElementById('companies-list');
+  const index = new Map(_companies.map((c, i) => [c.id, i]));
+  const fit = i => (typeof _companies[i].fit === 'number' ? _companies[i].fit : -1);
+  let newest = true;
+  let html = companiesViewSwitch();
+  for (const g of _searchGroups) {
+    const members = (g.companies || []).filter(m => index.has(m.id))
+      .map(m => ({i: index.get(m.id), isNew: m.is_new}))
+      .sort((a, b) => fit(b.i) - fit(a.i));
+    if (_searchOpen[g.id] === undefined) _searchOpen[g.id] = newest && members.length > 0;
+    if (members.length) newest = false;
+    html += searchGroupHtml(g, members);
+  }
+  el.innerHTML = html;
+  const input = document.getElementById('search-rename');
+  if (input) { input.focus(); input.select(); }
+}
+
+function searchGroupHtml(g, members) {
+  const search = g.kind === 'search';
+  const open = members.length > 0 && _searchOpen[g.id];
+  const facts = [];
+  if (g.name) facts.push(g.auto_title);                  // what it was before you named it
+  if (search && g.provider && g.provider !== g.auto_title) facts.push(g.provider);
+  if (g.looked_for) facts.push(g.looked_for);
+  if (g.where) facts.push(g.where);
+  if (g.about) facts.push(g.about);
+  if (g.started_at) facts.push(relTime(g.started_at));
+  if (search && g.cost) facts.push('$' + Number(g.cost).toFixed(2));
+  if (search && g.status && g.status !== 'completed') facts.push(g.status);
+  const count = search
+    ? (members.length ? g.new + ' new' + (g.known ? ', ' + g.known + ' found earlier' : '') : 'found nothing')
+    : members.length + ' compan' + (members.length === 1 ? 'y' : 'ies');
+  const renaming = search && _searchRenaming === g.id;
+  const title = renaming
+    ? '<span class="search-rename"><input class="form-input" id="search-rename" aria-label="Name this search" ' +
+        'value="' + escHtml(g.name || '') + '" placeholder="' + escHtml(g.auto_title || '') + '" maxlength="120" ' +
+        'onkeydown="if(event.key===\'Enter\')saveSearchName(' + jsq(g.id) + ');if(event.key===\'Escape\')renameSearch(null)">' +
+        '<button class="btn btn-primary btn-sm" onclick="saveSearchName(' + jsq(g.id) + ')">Save</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="renameSearch(null)">Cancel</button></span>'
+    : '<span class="search-group-title">' + escHtml(g.title) + '</span>';
+  const head = renaming || !members.length
+    ? '<div class="search-group-toggle">' + title + '<span class="search-group-count">' + count + '</span></div>'
+    : '<button type="button" class="search-group-toggle" aria-expanded="' + open + '" onclick="toggleSearchGroup(' + jsq(g.id) + ')">' +
+        icon('chevron', 'chev') + title + '<span class="search-group-count">' + count + '</span></button>';
+  let html = '<section class="card search-group' + (members.length ? '' : ' empty') + '" aria-label="' + escHtml(g.title) + '">' +
+    '<div class="search-group-head">' + head +
+      (search && !renaming ? '<button class="btn btn-ghost btn-sm" onclick="renameSearch(' + jsq(g.id) + ')">Rename</button>' : '') +
+    '</div>' +
+    (facts.length ? '<p class="search-group-facts">' + escHtml(facts.join(' · ')) + '</p>' : '');
+  if (open) {
+    const shown = _searchShown[g.id] || COMPANIES_PER_PAGE;
+    html += '<div class="table-card">' + COMPANY_TABLE_HEAD +
+      members.slice(0, shown).map(m => companyRowHtml(_companies[m.i], m.i, m.isNew ? '' :
+        ' <span class="tag" title="An earlier search found it first">found earlier</span>')).join('') +
+      '</tbody></table></div>' +
+      (members.length > shown
+        ? '<div class="table-foot">' + shown + ' of ' + members.length + ' &nbsp; <button class="btn btn-ghost btn-sm" ' +
+            'onclick="showMoreInSearch(' + jsq(g.id) + ')">Show ' + Math.min(COMPANIES_PER_PAGE, members.length - shown) +
+            ' more</button></div>'
+        : '');
+  }
+  return html + '</section>';
+}
+
+function toggleSearchGroup(id) {
+  _searchOpen[id] = !_searchOpen[id];
+  renderCompanySearches();
+}
+
+function showMoreInSearch(id) {
+  _searchShown[id] = (_searchShown[id] || COMPANIES_PER_PAGE) + COMPANIES_PER_PAGE;
+  renderCompanySearches();
+}
+
+function renameSearch(id) {
+  _searchRenaming = id;
+  renderCompanySearches();
+}
+
+async function saveSearchName(id) {
+  const input = document.getElementById('search-rename');
+  const name = input ? input.value.trim() : '';
+  const r = await api('/api/companies/searches/' + encodeURIComponent(id) + '/name', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})});
+  if (r && r.success) {
+    const g = _searchGroups.find(x => x.id === id);
+    if (g) { g.name = name; g.title = name || g.auto_title; }
+    showToast(r.message, 'success');
+  } else {
+    showToast(failMsg(r, 'Couldn\'t rename it.'), 'error');
+  }
+  _searchRenaming = null;
+  renderCompanySearches();
 }
 
 function renderCompaniesPage(page) {
@@ -2553,28 +2707,9 @@ function renderCompaniesPage(page) {
   const pages = Math.max(1, Math.ceil(data.length / COMPANIES_PER_PAGE));
   _companiesPage = Math.min(Math.max(0, page), pages - 1);
   const start = _companiesPage * COMPANIES_PER_PAGE;
-  let html = '<div class="table-card"><table class="nowrap"><thead><tr><th>Company</th>' +
-    '<th title="Company fit, 0-100: sector, decision maker, reachability, buying signal. Hover a score for why.">Fit</th>' +
-    '<th title="Hover a status for why the company was or wasn\'t contacted">Status</th>' +
-    '<th>Industry</th><th>Location</th><th class="num">Contacts</th><th>Added</th></tr></thead><tbody>';
+  let html = companiesViewSwitch() + '<div class="table-card">' + COMPANY_TABLE_HEAD;
   data.slice(start, start + COMPANIES_PER_PAGE).forEach((c, j) => {
-    const i = start + j;
-    const website = c.website || (c.domain ? 'https://' + c.domain : '');
-    const domain = safeHref(website)
-      ? '<a href="' + safeHref(website) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">' +
-        escHtml(c.domain || website.replace(/^https?:\/\//i, '')) + '</a>'
-      : escHtml(c.domain);
-    html += '<tr class="rowlink">' +
-      '<td><div class="cell-stack"><span class="cell-main"><a class="rowmain" href="#companies" onclick="showCompanyContacts(' + i +
-        ');return false">' + escHtml(c.name || c.domain || 'Unnamed') + '</a></span>' +
-        '<span class="cell-sub">' + domain + '</span></div></td>' +
-      '<td title="' + escHtml((c.fit_reasons || []).join(' · ')) + '">' +
-        (typeof c.fit === 'number' ? meterHtml(c.fit) : '') + '</td>' +
-      '<td title="' + escHtml(c.register_why || '') + '">' + escHtml(c.register_status || '') + '</td>' +
-      '<td>' + (c.industry ? '<span class="tag">' + escHtml(c.industry) + '</span>' : '') + '</td>' +
-      '<td>' + escHtml(c.location) + '</td>' +
-      '<td class="num">' + (c.contact_count || 0) + '</td>' +
-      '<td class="muted">' + relTime(c.created_at) + '</td></tr>';
+    html += companyRowHtml(c, start + j);
   });
   const pager = pages > 1
     ? ' &nbsp; <button class="btn btn-ghost btn-sm" ' + (_companiesPage === 0 ? 'disabled ' : '') +

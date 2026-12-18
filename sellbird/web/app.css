@@ -645,6 +645,25 @@ tr:focus-within .row-action { opacity: 1; }
 @media (hover: hover) { .segmented button:not(.on):hover { color: var(--text); } }
 .table-foot { font-size: var(--fs-caption); color: var(--text-3); padding: var(--sp-3) 2px 0; }
 
+/* ── Companies by search: one section per search, newest first ── */
+.companies-view { margin-bottom: var(--sp-3); }
+.search-group { margin-bottom: var(--sp-3); }
+.search-group-head { display: flex; align-items: center; gap: var(--sp-2); }
+.search-group-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 2px 0;
+  border: none; background: none; text-align: left; font: inherit; color: inherit;
+}
+button.search-group-toggle { cursor: pointer; }
+.search-group-toggle .chev { flex: none; transition: rotate .15s; }
+.search-group-toggle[aria-expanded="true"] .chev { rotate: 90deg; }
+.search-group-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-group-count { flex: none; color: var(--text-2); font-size: var(--fs-caption); }
+.search-group-facts { margin: 4px 0 0; color: var(--text-3); font-size: var(--fs-caption); }
+.search-group .table-card { margin-top: var(--sp-3); }
+.search-group.empty .search-group-title { font-weight: 500; color: var(--text-2); }
+.search-rename { display: flex; align-items: center; gap: var(--sp-2); flex: 1; min-width: 0; }
+.search-rename .form-input { max-width: 360px; }
+
 /* ── Today: the steps, the timeline ──────────────────────────── */
 
 .steps { display: flex; flex-direction: column; }

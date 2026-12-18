@@ -849,21 +849,41 @@ class Serper(DiscoveryProvider):
         data = r.json()
         out = []
         for item in data.get("organic") or []:
-            domain = normalize_domain(item.get("link") or "")
+            link = serper_result_url(item)
+            domain = normalize_domain(link)
             if not domain:
                 continue
             out.append(Business(
                 name=business_name(item.get("title") or "", domain),
                 raw_title=item.get("title") or "",
                 domain=domain,
-                website=item.get("link") or "",
+                website=link,
                 location=query.location,
                 rank=item.get("position"),
                 has_website=True,
-                source_url=item.get("link") or "",
+                source_url=link,
                 provider=self.key,
             ))
         return out
+
+
+# Searched on a non-US Google (gl=hu), Serper often gives a result's link as an
+# opaque redirect, https://www.google.com/goto?url=CAES..., that can't be
+# decoded. The site is still in displayedLink, "https://www.finit.hu › karrier".
+_GOOGLE_REDIRECT = re.compile(r"^https?://(www\.)?google\.[a-z.]+/(goto|url)\?", re.I)
+
+
+def serper_result_url(item: dict) -> str:
+    """The page a Serper result points at, or "" when it names no site.
+
+    A redirect's displayedLink is the site and its breadcrumb; one that
+    isn't a URL ("5 felhasználónak tetszik · 1 évvel ezelőtt") is a social or
+    forum post, which names no company website."""
+    link = (item.get("link") or "").strip()
+    if not _GOOGLE_REDIRECT.match(link):
+        return link
+    shown = (item.get("displayedLink") or "").split("›")[0].strip()
+    return shown if re.match(r"^https?://[^\s/]+\.[^\s/]+", shown) else ""
 
 
 class TinyFish(DiscoveryProvider):
@@ -1780,6 +1800,21 @@ def estimate_cost(provider_key: str, queries: list[DiscoveryQuery]) -> float:
     return provider.estimate(queries) if provider else 0.0
 
 
+def search_params(queries: list[DiscoveryQuery], name: str = "") -> dict:
+    """How a search describes itself on the Companies place: your name for
+    it, and what it looked for (the preset, or the ICP's phrases, and where)."""
+    preset = next((q.preset for q in queries if q.preset), "")
+    spec = PRESETS.get(preset)
+    return {
+        "name": " ".join(str(name or "").split())[:120],
+        "preset": preset if spec else "",
+        "label": spec["label"] if spec else "Your ICP's industries",
+        # A preset's terms are whole search strings; the ICP's are phrases.
+        "terms": [] if spec else list(dict.fromkeys(q.term for q in queries))[:12],
+        "places": list(dict.fromkeys(q.location for q in queries if q.location))[:12],
+    }
+
+
 async def run_discovery(
     state,
     config,
@@ -1787,8 +1822,12 @@ async def run_discovery(
     queries: list[DiscoveryQuery] | None = None,
     max_spend: float = 1.0,
     dry_run: bool = False,
+    name: str = "",
 ) -> DiscoveryReport:
     """Discover businesses and record what was learned about them.
+
+    ``name`` is what you call this search; the Companies place lists each
+    search's companies under it (see ``search_params``).
 
     ``dry_run`` estimates and returns without calling anything. Run it first,
     every time: the first small trial is what exposes the data-quality
@@ -1839,7 +1878,8 @@ async def run_discovery(
 
     report.run_id = await state.start_run(
         "discover", provider=provider_key,
-        params={"queries": len(queries), "estimate": report.estimated_cost},
+        params={"queries": len(queries), "estimate": report.estimated_cost,
+                **search_params(queries, name)},
     )
 
     # Resolved once per run, not per result: the list may live in a file, and
@@ -1853,6 +1893,8 @@ async def run_discovery(
     best_ranks: dict[tuple[str, str], tuple] = {}
     company_ids: dict[str, str] = {}
     ranked_in_run: dict[tuple[str, str], set[str]] = {}
+    # Every company this search returned, new or known, flushed per batch.
+    members: list[tuple[str, bool]] = []
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
             for i, query in enumerate(queries):
@@ -1926,6 +1968,7 @@ async def run_discovery(
                         else:
                             report.known_companies += 1
                         company_ids[ident] = company_id
+                        members.append((company_id, is_new))
                     company_id = company_ids[ident]
                     phrase = biz.keyword or query.keyword()
                     for code, value in zip(RANK_CODES, _rank_tuple(biz)):
@@ -1976,10 +2019,15 @@ async def run_discovery(
                 if batch:
                     report.observations += await state.add_observations(
                         batch, run_id=report.run_id)
+                if members:
+                    await state.add_run_companies(report.run_id, members)
+                    members = []
                 if provider.stop_reason:
                     report.stopped = provider.stop_reason
                     break
 
+        if members:
+            await state.add_run_companies(report.run_id, members)
         await state.finish_run(report.run_id, status="completed",
                                records=report.new_companies + report.known_companies,
                                cost_usd=report.actual_cost)
