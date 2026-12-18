@@ -687,7 +687,8 @@ def cmd_discover(args):
                                      max_spend=args.max_spend, dry_run=True)
         print(f"\n  {len(queries)} queries via {PROVIDERS[args.provider].label}")
         for q in queries[:8]:
-            print(f"    - {q.keyword()}" + ("" if q.coordinate else
+            # A preset is a web search with no radius to give it.
+            print(f"    - {q.keyword()}" + ("" if q.coordinate or q.preset else
                   "   (no coordinates — add icp.geo_coordinates for radius search)"))
         if len(queries) > 8:
             print(f"    ... and {len(queries) - 8} more")
@@ -1454,8 +1455,7 @@ def main():
                      help="Max records per query (default: 100)")
     sub.add_argument("--max-spend", type=float, default=1.0,
                      help="Hard cap in dollars (default: 1.00)")
-    sub.add_argument("--preset", default="",
-                     choices=["", "yc", "hiring", "hiring_hu", "accelerator", "funding"],
+    sub.add_argument("--preset", default="", choices=["", "yc", "hiring", "hiring_hu", "accelerator", "funding"],
                      help="A built-in search instead of your ICP's industries "
                           "(each needs a search provider like tinyfish, serper or dataforseo_serp). "
                           "yc: startups whose own site says they're YC-backed; "

@@ -333,9 +333,9 @@ def test_cli_and_dashboard_take_the_presets():
         assert dash._discovery_queries({"provider": "serper", "preset": preset}, _config())
     cli = (PROJECT_ROOT / "sellbird" / "cli.py").read_text(encoding="utf-8")
     choices = re.search(r'"--preset", default="", choices=\[([^\]]*)\]', cli).group(1)
-    assert '"accelerator"' in choices and '"funding"' in choices
+    assert '"accelerator"' in choices and '"funding"' in choices and '"hiring_hu"' in choices
     page = (PROJECT_ROOT / "sellbird" / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'value="accelerator"' in page and 'value="funding"' in page
+    assert 'value="accelerator"' in page and 'value="funding"' in page and 'value="hiring_hu"' in page
 
 
 def test_every_preset_checks_and_builds_whether_it_has_one_term_or_several():
