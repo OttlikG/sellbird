@@ -2074,12 +2074,13 @@ async function loadOutbox() {
   // Only once there is mail to warn about: a fresh install sends nothing.
   const anyMail = pending.length || (data.approved || []).length || (data.sent || []).length;
   if (data.compliance_notice && anyMail) {
+    const law = lawCopy(data.compliance_country);
     banner.innerHTML +=
-      '<div class="banner wait">' + icon('alert') + '<div><b>Add your postal address</b>' +
-        '<p>' + escHtml('Cold emails are going out without ' + [/postal_address/.test(data.compliance_notice) ? 'a postal address' : '',
-          /opt_out_line/.test(data.compliance_notice) ? 'a way to opt out' : ''].filter(Boolean).join(' or ') +
-          '. US law (CAN-SPAM) asks for both in every cold email.') + '</p>' +
-        '<div class="banner-acts">' + fixBtn('Add your address', 'company', 'co-c-address', 'btn-primary') + '</div></div></div>';
+      '<div class="banner wait">' + icon('alert') + '<div><b>' + escHtml(law.banner) + '</b>' +
+        '<p>' + escHtml('Cold emails are going out without ' + [/postal_address/.test(data.compliance_notice) ? law.missingAddress : '',
+          /opt_out_line/.test(data.compliance_notice) ? law.missingOptOut : ''].filter(Boolean).join(' or ') +
+          '. ' + law.law) + '</p>' +
+        '<div class="banner-acts">' + fixBtn(law.fix, 'company', 'co-c-address', 'btn-primary') + '</div></div></div>';
   }
 
   outboxLog();
@@ -2286,7 +2287,9 @@ function heldReason(item) {
 function draftWhy(it) {
   const c = it.context || {};
   const signals = Object.entries(c.signals || {}).slice(0, 3).map(([k, v]) => k + ': ' + v);
-  const text = c.notes || signals.join('; ');
+  let text = String(c.notes || signals.join('; ')).trim();
+  // The role follows as its own sentence, so the reason has to end in one.
+  if (text && !/[.!?…]$/.test(text)) text += '.';
   const role = [c.contact_title, c.company].filter(Boolean).join(' at ');
   return {text, role};
 }
@@ -5845,6 +5848,50 @@ function ce(t) {
 function lines(list) { return (list || []).join('\n'); }
 function splitLines(text) { return String(text || '').split('\n').map(x => x.trim()).filter(Boolean); }
 
+// Whose cold-email rules the two footer lines follow (compliance.country).
+// Only the wording changes: Sellbird adds the same two lines either way.
+const LAW_COPY = {
+  US: {
+    name: 'United States (CAN-SPAM)',
+    address: 'Postal address', addressHint: 'a street address, PO box or virtual mailbox you get mail at',
+    addressExample: '100 Example Street, Springfield',
+    optOut: 'Opt-out line', optOutExample: '',
+    law: 'US law (CAN-SPAM) asks for both in every cold email.',
+    desc: 'US law (CAN-SPAM) asks for both in every cold email. Sellbird adds them under each one; never to replies.',
+    banner: 'Add your postal address', fix: 'Add your address',
+    missingAddress: 'a postal address', missingOptOut: 'a way to opt out',
+  },
+  HU: {
+    name: 'Hungary (EU)',
+    address: 'Who is sending',
+    addressHint: 'business name, registered address (székhely) and registration number (cégjegyzékszám or nyilvántartási szám)',
+    addressExample: 'Példa Kft., 1011 Budapest, Példa utca 1., Cg. 01-09-000000',
+    optOut: 'Right to object',
+    optOutExample: 'Ha nem szeretne több levelet kapni, egy rövid válaszban tiltakozhat, és többet nem keresem.',
+    law: 'Hungarian and EU rules ask every cold email to say who sends it, and GDPR asks the first one to point out the right to object.',
+    desc: 'Hungarian and EU rules ask every cold email to say who sends it and to give a free, simple way to say no, ' +
+      'and GDPR asks the first one to point out the right to object (tiltakozás). An offer emailed to a person, ' +
+      'a sole trader (egyéni vállalkozó) included, needs their prior consent under the Grt.; a company\'s general ' +
+      'inbox generally doesn\'t. Sellbird adds both lines under each cold email; never to replies.',
+    banner: 'Add who is sending', fix: 'Add who is sending',
+    missingAddress: 'who is sending them', missingOptOut: 'a way to object',
+  },
+};
+
+function lawCopy(country) { return LAW_COPY[String(country || '').toUpperCase()] || LAW_COPY.US; }
+
+// Picking a country shows its wording before you save.
+function lawPreview() {
+  const law = lawCopy(document.getElementById('co-c-country').value);
+  const text = (id, t) => { document.getElementById(id).textContent = t; };
+  text('co-c-address-name', law.address);
+  text('co-c-address-hint', law.addressHint);
+  text('co-c-optout-name', law.optOut);
+  text('co-c-law', law.desc);
+  document.getElementById('co-c-address').placeholder = law.addressExample;
+  document.getElementById('co-c-optout').placeholder = law.optOutExample;
+}
+
 async function loadCompany() {
   const body = document.getElementById('company-body');
   const data = await api('/api/company');
@@ -5852,6 +5899,7 @@ async function loadCompany() {
   if (data.error) { body.innerHTML = `<p class="desc">${ce(data.error)}</p>`; return; }
   _company = data;
   const o = data.offer || {}, p = data.product || {}, icp = data.icp || {}, s = data.persona || {};
+  const comp = data.compliance || {}, law = lawCopy(comp.country);
   const objections = Object.entries(p.objection_responses || {});
   body.innerHTML = `
   <section class="card company-card" aria-labelledby="co-offer-h">
@@ -5927,11 +5975,14 @@ async function loadCompany() {
   <section class="card company-card" aria-labelledby="co-law-h" id="co-law">
     <div class="company-card-head"><h3 id="co-law-h">Booking and the law</h3>
       <span class="hint">Under every cold email, and in replies to interested people</span></div>
-    <div class="form-group"><label class="form-label" for="co-c-address">Postal address <span class="hint">a street address, PO box or virtual mailbox you get mail at</span></label>
-      <input class="form-input" id="co-c-address" autocomplete="street-address" value="${ce((data.compliance || {}).postal_address || '')}" placeholder="100 Example Street, Springfield"></div>
-    <div class="form-group"><label class="form-label" for="co-c-optout">Opt-out line</label>
-      <input class="form-input" id="co-c-optout" value="${ce((data.compliance || {}).opt_out_line || '')}"></div>
-    <p class="desc">US law (CAN-SPAM) asks for both in every cold email. Sellbird adds them under each one; never to replies.</p>
+    <div class="form-group"><label class="form-label" for="co-c-country">Your country <span class="hint">whose cold-email rules these two lines follow</span></label>
+      <select class="form-input" id="co-c-country" onchange="lawPreview()">${Object.keys(LAW_COPY).map(k =>
+        `<option value="${k}"${LAW_COPY[k] === law ? ' selected' : ''}>${ce(LAW_COPY[k].name)}</option>`).join('')}</select></div>
+    <div class="form-group"><label class="form-label" for="co-c-address"><span id="co-c-address-name">${ce(law.address)}</span> <span class="hint" id="co-c-address-hint">${ce(law.addressHint)}</span></label>
+      <input class="form-input" id="co-c-address" autocomplete="street-address" value="${ce(comp.postal_address || '')}" placeholder="${ce(law.addressExample)}"></div>
+    <div class="form-group"><label class="form-label" for="co-c-optout" id="co-c-optout-name">${ce(law.optOut)}</label>
+      <input class="form-input" id="co-c-optout" value="${ce(comp.opt_out_line || '')}" placeholder="${ce(law.optOutExample)}"></div>
+    <p class="desc" id="co-c-law">${ce(law.desc)}</p>
     <div class="offer-actions"><button class="btn btn-primary btn-sm" onclick="saveCompanySection('compliance')">Save</button></div>
     <div class="form-group" style="margin-top:16px"><label class="form-label" for="co-o-booking">Booking link <span class="hint">offered to people who want to meet</span></label>
       <input class="form-input" id="co-o-booking" type="url" value="${ce(o.booking_url || '')}" placeholder="https://cal.example.com/you/15min"></div>
@@ -5995,7 +6046,7 @@ async function saveCompanySection(section, objectionsOnly) {
   } else if (section === 'persona') {
     fields = {name: v('co-s-name'), role: v('co-s-role'), tone: v('co-s-tone')};
   } else if (section === 'compliance') {
-    fields = {postal_address: v('co-c-address'), opt_out_line: v('co-c-optout')};
+    fields = {country: v('co-c-country'), postal_address: v('co-c-address'), opt_out_line: v('co-c-optout')};
   } else if (section === 'offer') {
     fields = {booking_url: v('co-o-booking').trim()};
     if (fields.booking_url && !/^https:\/\//i.test(fields.booking_url)) { showToast('A booking link starts with https://', 'error'); return; }

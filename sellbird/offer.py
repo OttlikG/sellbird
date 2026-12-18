@@ -173,8 +173,8 @@ EDITABLE = {
     "persona": {"name": str, "role": str, "tone": str},
     "icp": {"industries": list, "titles": list, "company_size": str, "geography": list},
     "offer": {"entry": str, "booking_url": str},
-    # CAN-SPAM's two lines under every cold email.
-    "compliance": {"postal_address": str, "opt_out_line": str},
+    # The two lines under every cold email, and whose rules they follow.
+    "compliance": {"country": str, "postal_address": str, "opt_out_line": str},
     # The addresses your own site's form sends from (form_mail reads these).
     "inbound": {"form_senders": list},
 }
@@ -203,7 +203,8 @@ def company_view(config, root: Path, proposed: dict | None = None) -> dict:
         "icp": {"industries": list(icp.industries or []), "titles": list(icp.titles or []),
                 "company_size": icp.company_size, "geography": list(icp.geography or [])},
         "offer": {**offer_view(config), "proposed": proposed or None},
-        "compliance": {"postal_address": _compliance(config).postal_address,
+        "compliance": {"country": _compliance(config).country or "US",
+                       "postal_address": _compliance(config).postal_address,
                        "opt_out_line": _compliance(config).opt_out_line},
         "knowledge": _skill_text(root, "product_knowledge"),
         "competitors": _skill_text(root, "competitive_intel"),
@@ -213,6 +214,21 @@ def company_view(config, root: Path, proposed: dict | None = None) -> dict:
 def _compliance(config):
     from sellbird.config import compliance_of
     return compliance_of(config)
+
+
+def _checked_compliance(cleaned: dict) -> dict:
+    """The compliance fields as Sellbird will read them back. A value the
+    config refuses (an opt-out line with a link, an unknown country) is never
+    written, since the next load of the config would fail on it."""
+    from pydantic import ValidationError
+
+    from sellbird.config import ComplianceConfig
+    try:
+        checked = ComplianceConfig(**cleaned)
+    except ValidationError as e:
+        msg = str(e.errors()[0].get("msg", "")).removeprefix("Value error, ")
+        raise ValueError(msg.rstrip(".") or "that isn't a valid value") from None
+    return {k: getattr(checked, k) for k in cleaned}
 
 
 def _clean(kind, value):
@@ -243,6 +259,8 @@ def save_company(config_file: Path, section: str, fields: dict) -> dict:
     for key in ("name", "description"):
         if section == "product" and key in cleaned and not cleaned[key]:
             raise ValueError(f"the product {key} can't be empty")
+    if section == "compliance":
+        cleaned = _checked_compliance(cleaned)
     raw = read_user_text(config_file)
     data = yaml.safe_load(raw) or {}
     if section == "offer":

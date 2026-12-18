@@ -911,6 +911,84 @@ def test_french_lines_that_dont_say_it_stops_or_have_a_link_are_refused():
             ComplianceConfig(opt_out_line=bad)
 
 
+# ── Hungary ──
+
+HU_ADDRESS = "Példa Kft., 1011 Budapest, Példa utca 1., Cg. 01-09-000000"
+HU_LINE = "Ha nem szeretne több levelet kapni, egy rövid válaszban tiltakozhat, és többet nem keresem."
+
+
+def test_hungarian_opt_out_lines_are_accepted():
+    for line in (HU_LINE,
+                 "Ha nem érdekli, csak jelezze egy rövid válaszban, és többet nem keresem.",
+                 "Ha nem aktuális, írjon egy rövid választ, és nem keresem többet.",
+                 "Leiratkozáshoz elég egy rövid válasz.",
+                 "Joga van tiltakozni: egy rövid válasz, és nem írok újra.",
+                 "Ha nem kér több levelet, jelezze, és törlöm a listámról.",
+                 "HA NEM ÉRDEKLI, JELEZZE, ÉS NEM KÜLDÖK TÖBB LEVELET."):
+        assert ComplianceConfig(opt_out_line=line).opt_out_line == line
+
+
+def test_hungarian_lines_that_dont_say_it_stops_or_have_a_link_are_refused():
+    import pydantic
+    for bad in ("Köszönöm, hogy elolvasta.", "Szép napot kívánok,", "Üdvözlettel",
+                "Leiratkozáshoz kattintson ide.",
+                "Leiratkozás: https://example.com/u"):
+        with pytest.raises(pydantic.ValidationError):
+            ComplianceConfig(opt_out_line=bad)
+
+
+def test_the_country_is_us_or_hu():
+    import pydantic
+    assert ComplianceConfig().country == ""
+    assert ComplianceConfig(country=" hu ").country == "HU"
+    assert ComplianceConfig(country="US").country == "US"
+    with pytest.raises(pydantic.ValidationError):
+        ComplianceConfig(country="XX")
+
+
+def test_the_notice_explains_the_rules_of_the_country():
+    def cfg(**compliance):
+        return SimpleNamespace(
+            channels=SimpleNamespace(email=SimpleNamespace(enabled=True)),
+            compliance=ComplianceConfig(**compliance))
+    hungary = compliance_notice(cfg(country="HU", opt_out_line=""))
+    assert "who is sending" in hungary and "right to object" in hungary
+    assert "compliance.postal_address" in hungary and "compliance.opt_out_line" in hungary
+    assert "CAN-SPAM" not in hungary
+    assert compliance_notice(cfg(country="HU", postal_address=HU_ADDRESS, opt_out_line=HU_LINE)) == ""
+    assert "CAN-SPAM" in compliance_notice(cfg())
+
+
+def test_the_dashboard_saves_hungary_and_never_writes_a_line_sellbird_would_refuse(tmp_path):
+    import yaml
+
+    from sellbird.offer import save_company
+    cfg = tmp_path / "sellbird.yaml"
+    cfg.write_text(yaml.safe_dump({"compliance": {"do_not_contact": []}}), encoding="utf-8")
+    save_company(cfg, "compliance", {"country": "hu", "postal_address": HU_ADDRESS, "opt_out_line": HU_LINE})
+    saved = yaml.safe_load(cfg.read_text(encoding="utf-8"))["compliance"]
+    assert saved["country"] == "HU" and saved["opt_out_line"] == HU_LINE
+    assert ComplianceConfig(**saved).postal_address == HU_ADDRESS     # it loads back
+
+    before = cfg.read_text(encoding="utf-8")
+    for fields in ({"opt_out_line": "Köszönöm, hogy elolvasta."},
+                   {"opt_out_line": "Leiratkozás: https://example.com/u"},
+                   {"country": "XX"}):
+        with pytest.raises(ValueError):
+            save_company(cfg, "compliance", fields)
+    assert cfg.read_text(encoding="utf-8") == before
+
+
+def test_the_outbox_says_whose_rules_apply(client, monkeypatch):
+    import sellbird.config
+    config = _config("")
+    config.compliance = ComplianceConfig(country="HU", opt_out_line=HU_LINE)
+    monkeypatch.setattr(sellbird.config, "load_config", lambda: config)
+    data = client.get("/api/outbox").json()
+    assert data["compliance_country"] == "HU"
+    assert "who is sending" in data["compliance_notice"]
+
+
 # ── Hebrew escalation ──
 
 @pytest.mark.asyncio

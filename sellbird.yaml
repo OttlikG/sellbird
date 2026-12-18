@@ -124,9 +124,14 @@ usage:
 # only when it can't tell the country from the address, company records or the
 # company's website.
 compliance:
+  # Whose cold-email rules the two lines below follow: "US" (CAN-SPAM; also
+  # what "" means) or "HU" (Hungary and the EU). It changes how Sellbird
+  # explains them, not what it adds.
+  country: ""
   # Added under every cold email (never replies). US law (CAN-SPAM) requires a
   # postal address you receive mail at: a street address, PO box or virtual
-  # mailbox. Until it's set, cold email still sends, with a warning.
+  # mailbox. In Hungary, say who is sending: business name, registered address
+  # and registration number. Until it's set, cold email still sends, with a warning.
   postal_address: ""
   # Any wording works: Sellbird reads every reply for a request to stop.
   opt_out_line: "Not interested? Just let me know and I won't email you again."

@@ -3001,12 +3001,15 @@ def _compliance_view() -> dict:
     """What the Sender adds under each cold email, so a reviewer sees the
     email as it will leave, and the warning when the address is missing."""
     try:
-        from sellbird.config import compliance_footer_lines, compliance_notice, load_config
+        from sellbird.config import (
+            compliance_footer_lines, compliance_notice, compliance_of, load_config,
+        )
         config = load_config()
         return {"footer": "\n".join(compliance_footer_lines(config)),
-                "compliance_notice": compliance_notice(config)}
+                "compliance_notice": compliance_notice(config),
+                "compliance_country": compliance_of(config).country or "US"}
     except Exception:
-        return {"footer": "", "compliance_notice": ""}
+        return {"footer": "", "compliance_notice": "", "compliance_country": "US"}
 
 
 async def _sellbird_committed_ids() -> set[str]:
@@ -4756,6 +4759,10 @@ def build_app(*, guard: Middleware | None = None, routers: Sequence[APIRouter] =
     return new
 
 
+# How long Ctrl+C waits for requests still running before cancelling them.
+SHUTDOWN_GRACE_SECONDS = 2
+
+
 def start_dashboard(host: str = "127.0.0.1", port: int = 5555):
     """Start the dashboard server (loopback only, token required)."""
     import uvicorn
@@ -4775,7 +4782,12 @@ def start_dashboard(host: str = "127.0.0.1", port: int = 5555):
     from sellbird import dashboard_instance
     dashboard_instance.write(DB_PATH.parent, host=bind, port=port, instance=INSTANCE_ID)
     try:
+        # Every open tab holds a long-poll (/api/navigate/listen) for up to
+        # _NavBus.LISTEN_SECONDS. Without a cap, Ctrl+C waits for each one
+        # to run out, and on Python 3.12+ even a second Ctrl+C does (the
+        # server's wait_closed() waits for every connection).
         uvicorn.run(app, host=bind, port=port, log_level="warning",
-                    proxy_headers=False, server_header=False, date_header=False)
+                    proxy_headers=False, server_header=False, date_header=False,
+                    timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS)
     finally:
         dashboard_instance.remove(DB_PATH.parent, instance=INSTANCE_ID)

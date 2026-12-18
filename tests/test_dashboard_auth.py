@@ -693,6 +693,16 @@ def test_loopback_bind_prints_a_fragment_link(env, monkeypatch, capsys, host, sh
     assert calls[0]["log_level"] == "warning"
 
 
+def test_ctrl_c_doesnt_wait_out_the_tabs_long_polls(env, monkeypatch):
+    """An open tab holds a long-poll; Ctrl+C cancels it instead of waiting."""
+    import uvicorn
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **k: calls.append(k))
+    dash.start_dashboard(host="127.0.0.1", port=5599)
+    grace = calls[0]["timeout_graceful_shutdown"]
+    assert grace and grace < dash._NavBus.LISTEN_SECONDS
+
+
 def test_startup_fails_closed_without_a_usable_token(env, monkeypatch):
     import uvicorn
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))

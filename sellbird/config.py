@@ -537,6 +537,22 @@ _SAYS_IT_STOPS_FR_RE = re.compile(
     re.IGNORECASE)
 # "Click" in French: "cliquez ici pour vous désabonner".
 _FRENCH_CLICK_RE = re.compile(r"\bcliqu(?:ez|er|e)\b", re.IGNORECASE)
+# Hungarian: "Ha nem érdekli, jelezze, és többet nem keresem", "egy rövid
+# válaszban tiltakozhat" (GDPR's right to object), "leiratkozáshoz válaszoljon".
+# Word order is free, so "nem keresem többet" and "többet nem keresem" both count.
+_HU_STOP_VERB = r"(?:keres|zavar|ír|küld|kap|kér)\w*"
+_HU_AGAIN = r"(?:többet|több|újra|tovább|ismét)"
+_SAYS_IT_STOPS_HU_RE = re.compile(
+    r"(?:leiratkoz|tiltakoz|\bnem\s+érdekl|\bnem,?\s+köszönöm"
+    rf"|\bnem\s+(?:\w+\s+){{0,2}}?{_HU_STOP_VERB}\s+(?:\w+\s+){{0,2}}?{_HU_AGAIN}\b"
+    rf"|\b{_HU_AGAIN}\s+(?:\w+\s+){{0,2}}?nem\s+(?:\w+\s+){{0,2}}?{_HU_STOP_VERB}"
+    r"|\btöröl\w*\s+(?:\w+\s+){0,3}?(?:list|címlist|adatbázis)\w*)",
+    re.IGNORECASE)
+# "Click" in Hungarian: "kattintson ide a leiratkozáshoz".
+_HUNGARIAN_CLICK_RE = re.compile(r"\bkattint", re.IGNORECASE)
+
+# Whose cold-email rules the footer follows. "" is the United States.
+COMPLIANCE_COUNTRIES = ("US", "HU")
 
 
 def _fold_accents(text: str) -> str:
@@ -553,9 +569,15 @@ _HEBREW_CLICK_RE = re.compile(r"(?<!\w)ו?(?:לחצו|לחצי|לחץ\s+(?:כא�
 
 class ComplianceConfig(BaseModel):
     precleared: PreclearedConfig = PreclearedConfig()
+    # Whose rules the two lines below follow, which only changes how Sellbird
+    # explains them: "US" (CAN-SPAM, also what "" means) or "HU" (Hungary and
+    # the EU: who is sending, and the GDPR right to object).
+    country: str = ""
     # Added under every cold (sequence) email at send time; never to replies.
     # CAN-SPAM requires a postal address you receive mail at (a street
-    # address, PO box or virtual mailbox) and a working way to opt out.
+    # address, PO box or virtual mailbox) and a working way to opt out. In
+    # Hungary it's who is sending: business name, registered address and
+    # registration number.
     postal_address: str = ""
     # Any wording that tells people they can opt out by replying. "" leaves it
     # off (and sellbird warns).
@@ -572,6 +594,16 @@ class ComplianceConfig(BaseModel):
     @classmethod
     def _blank_is_empty(cls, v):
         return "" if v is None else v
+
+    @field_validator("country", mode="before")
+    @classmethod
+    def _known_country(cls, v) -> str:
+        v = str(v or "").strip().upper()
+        if v and v not in COMPLIANCE_COUNTRIES:
+            raise ValueError(
+                f"compliance.country can be {' or '.join(COMPLIANCE_COUNTRIES)} "
+                "(leave it empty for US)")
+        return v
 
     @field_validator("do_not_contact", mode="before")
     @classmethod
@@ -610,14 +642,15 @@ class ComplianceConfig(BaseModel):
             return v
         folded = _fold_accents(v)
         if (any(bit in lowered for bit in ("http", "www.", "click", "@"))
-                or _HEBREW_CLICK_RE.search(v) or _FRENCH_CLICK_RE.search(folded)):
+                or _HEBREW_CLICK_RE.search(v) or _FRENCH_CLICK_RE.search(folded)
+                or _HUNGARIAN_CLICK_RE.search(v)):
             raise ValueError(
                 "opt_out_line can't contain a link or an email address: cold email "
                 "allows one link, and opting out must be as simple as replying."
             )
         if not (_SAYS_IT_STOPS_RE.search(v) or _SAYS_IT_STOPS_HE_RE.search(v)
                 or _SAYS_IT_STOPS_ES_RE.search(v) or _SAYS_IT_STOPS_IT_RE.search(v)
-                or _SAYS_IT_STOPS_FR_RE.search(folded)):
+                or _SAYS_IT_STOPS_FR_RE.search(folded) or _SAYS_IT_STOPS_HU_RE.search(v)):
             raise ValueError(
                 "opt_out_line doesn't tell people they can stop these emails. Say so in "
                 "any words (\"Not interested? Just let me know and I won't email you "
@@ -646,18 +679,25 @@ def compliance_notice(config) -> str:
     if not getattr(email, "enabled", False):
         return ""
     compliance = compliance_of(config)
+    hungary = compliance.country == "HU"
     missing = []
     if not compliance.postal_address.strip():
-        missing.append("a postal address (compliance.postal_address: a street "
-                       "address, PO box or virtual mailbox)")
+        missing.append(
+            "who is sending them (compliance.postal_address: your business name, "
+            "registered address and registration number)" if hungary else
+            "a postal address (compliance.postal_address: a street "
+            "address, PO box or virtual mailbox)")
     if not compliance.opt_out_line.strip():
-        missing.append("a way to opt out (compliance.opt_out_line)")
+        missing.append("a way to object (compliance.opt_out_line)" if hungary
+                       else "a way to opt out (compliance.opt_out_line)")
     if not missing:
         return ""
+    law = ("Hungarian and EU rules ask every cold email to say who sends it, and "
+           "GDPR asks the first one to point out the right to object."
+           if hungary else "US law (CAN-SPAM) requires both in every cold email.")
     return (
-        "Cold emails will go out without " + " or ".join(missing) + ". US law "
-        "(CAN-SPAM) requires both in every cold email. Set them in sellbird.yaml "
-        "(or sellbird.local.yaml if you trained Sellbird)."
+        "Cold emails will go out without " + " or ".join(missing) + ". " + law +
+        " Set them in sellbird.yaml (or sellbird.local.yaml if you trained Sellbird)."
     )
 
 
